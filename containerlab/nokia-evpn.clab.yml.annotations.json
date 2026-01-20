@@ -1,0 +1,43 @@
+{
+  "freeTextAnnotations": [],
+  "freeShapeAnnotations": [],
+  "groupStyleAnnotations": [],
+  "networkNodeAnnotations": [],
+  "nodeAnnotations": [
+    {
+      "id": "dcgw1",
+      "interfacePattern": "1/1/c{n}/1"
+    },
+    {
+      "id": "dcgw2",
+      "interfacePattern": "1/1/c{n}/1"
+    },
+    {
+      "id": "spine1",
+      "interfacePattern": "e1-{n}"
+    },
+    {
+      "id": "spine2",
+      "interfacePattern": "e1-{n}"
+    },
+    {
+      "id": "leaf1",
+      "interfacePattern": "e1-{n}"
+    },
+    {
+      "id": "leaf2",
+      "interfacePattern": "e1-{n}"
+    },
+    {
+      "id": "leaf3",
+      "interfacePattern": "e1-{n}"
+    },
+    {
+      "id": "leaf4",
+      "interfacePattern": "e1-{n}"
+    }
+  ],
+  "edgeAnnotations": [],
+  "aliasEndpointAnnotations": [],
+  "viewerSettings": {}
+}
