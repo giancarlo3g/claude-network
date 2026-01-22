@@ -7,4 +7,6 @@ requires-python = ">=3.13"
 dependencies = [
     "google-adk>=1.21.0",
     "litellm>=1.80.11",
+    "pandas>=3.0.0",
+    "pygnmi>=0.8.15",
 ]
