@@ -27,6 +27,32 @@ def proto_to_dict(pb_msg):
     return MessageToDict(pb_msg, preserving_proto_field_name=True)
 
 
+def extract_value(notif_dict):
+    """Safely extract value from gNMI notification."""
+    try:
+        updates = notif_dict.get("update", {}).get("update", [])
+        for update in updates:
+            val = update.get("val", {})
+
+            # Handle jsonIetfVal (base64 encoded)
+            if "jsonIetfVal" in val:
+                decoded = base64.b64decode(val["jsonIetfVal"]).decode('utf-8')
+                parsed = json.loads(decoded)
+                # Return the value directly if it's a dict with single key
+                if isinstance(parsed, dict) and len(parsed) == 1:
+                    return list(parsed.values())[0]
+                return parsed
+
+            # Handle other value types (uintVal, stringVal, etc.)
+            for val_type in ["uintVal", "intVal", "stringVal", "boolVal"]:
+                if val_type in val:
+                    return val[val_type]
+        return None
+    except (KeyError, json.JSONDecodeError, base64.binascii.Error) as e:
+        print(f"Error extracting value: {e}")
+        return None
+
+
 def get_stats(gc):
 
     with gc:
@@ -35,7 +61,7 @@ def get_stats(gc):
         sub = {
             "subscription": [
                 {
-                    "path": "/interface[name=ethernet-1/1]/statistics/in-octets",
+                    "path": f"/interface[name={port}]/statistics/in-octets",
                     "mode": "sample",
                     "sample_interval": 1000000000  # 10 seconds
                 }
@@ -48,15 +74,19 @@ def get_stats(gc):
             "in-octets".ljust(20),
         )
         for resp in gc.subscribe(sub):
-            #Convert protobuf → dict
             notif_dict = MessageToDict(resp)
-            if notif_dict.keys() == {'update'}:
-                #Get octects
-                time_stamp = int(notif_dict["update"]["timestamp"])
-                date_time = pd.to_datetime(time_stamp, unit='ns', utc=True).tz_convert('America/New_York').strftime('%Y-%m-%d %H:%M:%S')
-                data_raw = notif_dict["update"]["update"][0]["val"]["jsonIetfVal"]
-                data_ascii = int(base64.b64decode(data_raw).decode('utf-8').strip('"').strip('{').strip('}').split(":", 1)[1].replace('"', ''))
-                print(date_time.ljust(24), port.ljust(20), str(data_ascii).ljust(19))
+
+            if "update" not in notif_dict:
+                continue
+
+            timestamp = int(notif_dict["update"].get("timestamp", 0))
+            date_time = pd.to_datetime(timestamp, unit='ns', utc=True) \
+                .tz_convert('America/New_York') \
+                .strftime('%Y-%m-%d %H:%M:%S')
+
+            value = extract_value(notif_dict)
+            if value is not None:
+                print(date_time.ljust(24), port.ljust(20), str(value).ljust(19))
 
             
 
