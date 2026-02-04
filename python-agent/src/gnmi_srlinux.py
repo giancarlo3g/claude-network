@@ -84,22 +84,25 @@ def sub_path(gc, path, mode="sample", sample_interval=1000000000):
         )
         print("-" * 80)
 
-        for resp in gc.subscribe(sub):
-            notif_dict = MessageToDict(resp)
+        try:
+            for resp in gc.subscribe(sub):
+                notif_dict = MessageToDict(resp)
 
-            if "update" not in notif_dict:
-                continue
+                if "update" not in notif_dict:
+                    continue
 
-            timestamp = int(notif_dict["update"].get("timestamp", 0))
-            date_time = pd.to_datetime(timestamp, unit='ns', utc=True) \
-                .tz_convert('America/New_York') \
-                .strftime('%Y-%m-%d %H:%M:%S')
+                timestamp = int(notif_dict["update"].get("timestamp", 0))
+                date_time = pd.to_datetime(timestamp, unit='ns', utc=True) \
+                    .tz_convert('America/New_York') \
+                    .strftime('%Y-%m-%d %H:%M:%S')
 
-            value = extract_value(notif_dict)
-            if value is not None:
-                # Truncate path for display if too long
-                display_path = path if len(path) <= 38 else "..." + path[-35:]
-                print(date_time.ljust(24), display_path.ljust(40), str(value).ljust(19))
+                value = extract_value(notif_dict)
+                if value is not None:
+                    # Truncate path for display if too long
+                    display_path = path if len(path) <= 38 else "..." + path[-35:]
+                    print(date_time.ljust(24), display_path.ljust(40), str(value).ljust(19))
+        except KeyboardInterrupt:
+            print("\n\nSubscription stopped.")
 
 
 def get_path(gc, path, encoding="json_ietf"):
