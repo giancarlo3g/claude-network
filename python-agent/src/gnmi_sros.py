@@ -155,16 +155,16 @@ def get_stats(gc):
 
 def main():
     routers = [
-        "172.20.20.10",
-        "172.20.20.11",
+        "clab-evpn-dcgw1",
+        "clab-evpn-dcgw2",
     ]
 
     print("Routers available:")
     for i, router in enumerate(routers, 1):
         print(f"  {i}. {router}")
-    mgmtip = input("Choose router (insert IP): ")
+    mgmtip = input("Choose router (insert number): ").strip()
 
-    gc = get_connection(mgmtip)
+    gc = get_connection(routers[int(mgmtip) - 1])
 
     print("\nSelect operation:")
     print("  1. GET (one-time request)")

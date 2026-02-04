@@ -151,20 +151,20 @@ def get_stats(gc):
 
 def main():
     routers = [
-        "172.20.20.7",
-        "172.20.20.3",
-        "172.20.20.8",
-        "172.20.20.6",
-        "172.20.20.9",
-        "172.20.20.5",
+        "clab-evpn-leaf1",
+        "clab-evpn-leaf2",
+        "clab-evpn-leaf3",
+        "clab-evpn-leaf4",
+        "clab-evpn-spine1",
+        "clab-evpn-spine2",
     ]
 
     print("Routers available:")
     for i, router in enumerate(routers, 1):
         print(f"  {i}. {router}")
-    mgmtip = input("Choose router (insert IP): ")
+    mgmtip = input("Choose router (insert number): ").strip()
 
-    gc = get_connection(mgmtip)
+    gc = get_connection(routers[int(mgmtip) - 1])
 
     print("\nSelect operation:")
     print("  1. GET (one-time request)")
@@ -177,7 +177,7 @@ def main():
     print("  /system/information")
     print("  /network-instance[name=default]/protocols/bgp/afi-safi[afi-safi-name=evpn]/active-routes")
     print("  /platform/chassis")
-    print("  /network-instance[name=default]/protocols/bgp/neighbor[peer-address=10.0.0.21]/afi-safi[afi-safi-name=evpn])")
+    print("  /network-instance[name=default]/protocols/bgp/neighbor[peer-address=10.0.0.21]/afi-safi[afi-safi-name=evpn]")
 
     path = input("\nEnter gNMI path (or press Enter for default): ").strip()
     if not path:
