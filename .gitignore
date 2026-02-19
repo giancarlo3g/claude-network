@@ -1,5 +1,7 @@
 containerlab/clab-evpn/*
-my_agent/.adk/*
-my_agent/__pycache__/*
-my_agent/.venv/*
+*_agent/.adk/*
+*_agent/__pycache__/*
+*_agent/.venv/*
 .gitignore
+**/.env
+.*/
