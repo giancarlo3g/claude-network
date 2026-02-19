@@ -8,3 +8,6 @@ containerlab/clab-evpn/*
 **/.env
 .*/
 .gitignore
+python-agent/evpn_agent/__pycache__/__init__.cpython-313.pyc
+python-agent/src/__pycache__/gnmi_sros.cpython-313.pyc
+python-agent/evpn_agent/__pycache__/agent.cpython-313.pyc
