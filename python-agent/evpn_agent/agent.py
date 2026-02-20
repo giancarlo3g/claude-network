@@ -108,36 +108,47 @@ class _ProvisionIntent(BaseModel):
                 f"{v!r} is a forbidden interface. "
                 "Do not use uplinks (ethernet-1/51, ethernet-1/52), system0, or mgmt0."
             )
-        if not re.match(r"^ethernet-1/[1-4]$", v):
+        if not re.match(r"^ethernet-1/([1-9]|[1-4][0-9]|5[0-8])$", v):
             raise ValueError(
                 f"{v!r} is not a valid access port. "
-                "Only ethernet-1/1 through ethernet-1/4 are permitted."
+                "Only ethernet-1/1 through ethernet-1/58 are permitted."
             )
         return v
 
 
-def _validate_provision_intent(
+def validate_provision_intent(
     service_name: str,
     vni: int,
     evi: int,
     interface_name: str,
     vlan_id: int,
-    target_nodes: dict[str, str] | None = None,
-) -> "str | None":
+    nodes: list[str] | None = None,
+) -> str:
     """
-    Validate provisioning parameters before any gNMI SET is attempted.
+    Validate MAC-VRF provisioning parameters without making any changes.
 
-    Layer 1 — Pydantic static checks (no network calls):
-        Instantiates _ProvisionIntent. If any field is invalid, Pydantic
-        collects ALL errors and raises ValidationError. All problems are
-        returned in one error string so the LLM can fix everything at once.
+    Runs two layers of checks:
+      Layer 1 — static (no network): field ranges, interface name format, forbidden interfaces.
+      Layer 2 — dynamic (gNMI GET): no existing network-instance with service_name,
+                no existing subinterface with vlan_id on interface_name.
 
-    Layer 2 — Dynamic checks (gNMI GET, target leaf nodes):
-        - No network-instance already named service_name
-        - No subinterface with index vlan_id already on interface_name
+    Always call this before provision_mac_vrf() and fix any reported errors first.
 
-    Returns None on success, or an error string describing all failures.
+    Args:
+        service_name: Proposed MAC-VRF name.
+        vni: VXLAN Network Identifier.
+        evi: EVPN Instance identifier.
+        interface_name: Access interface (e.g. "ethernet-1/1").
+        vlan_id: VLAN ID / subinterface index.
+        nodes: Optional list of node hostnames to check. Defaults to all topology nodes.
+
+    Returns:
+        "OK" if all checks pass, or an error string describing every problem found.
     """
+    target_nodes = {h: r for h, r in NODES.items() if nodes is None or h in nodes}
+    if not target_nodes:
+        return f"Error: none of the requested nodes {nodes} are in the topology."
+
     # --- Layer 1: Pydantic static validation ---
     try:
         _ProvisionIntent(
@@ -154,10 +165,8 @@ def _validate_provision_intent(
             messages.append(f"  - {field}: {err['msg']}")
         return "Validation error(s):\n" + "\n".join(messages)
 
-    nodes_to_check = target_nodes if target_nodes is not None else NODES
-
     # --- Layer 2: Dynamic conflict detection via gNMI GET ---
-    for host in nodes_to_check:
+    for host in target_nodes:
         # Check: network-instance with this name already exists?
         gc = _make_gc(host)
         with _suppress_output():
@@ -181,7 +190,7 @@ def _validate_provision_intent(
                 "Choose a different vlan_id. Call list_interfaces() to see which VLAN IDs are in use."
             )
 
-    return None
+    return "OK"
 
 
 # ---------------------------------------------------------------------------
@@ -234,6 +243,25 @@ def list_interfaces(nodes: list[str] | None = None) -> str:
     return json.dumps(results, indent=2)
 
 
+def _rollback_mac_vrf(
+    host: str,
+    service_name: str,
+    vni: int,
+    interface_name: str,
+    vlan_id: int,
+) -> None:
+    """Best-effort rollback of a partially provisioned MAC-VRF on a single node."""
+    gc1 = _make_gc(host)
+    with _suppress_output():
+        set_path(gc1, f"/network-instance[name={service_name}]", None, operation="delete")
+    gc2 = _make_gc(host)
+    with _suppress_output():
+        set_path(gc2, f"/tunnel-interface[name=vxlan0]/vxlan-interface[index={vni}]", None, operation="delete")
+    gc3 = _make_gc(host)
+    with _suppress_output():
+        set_path(gc3, f"/interface[name={interface_name}]/subinterface[index={vlan_id}]", None, operation="delete")
+
+
 def provision_mac_vrf(
     service_name: str,
     vni: int,
@@ -267,60 +295,45 @@ def provision_mac_vrf(
     if not target_nodes:
         return f"Error: none of the requested nodes {nodes} are in the topology."
 
-    # Validate intent before touching the network.
-    error = _validate_provision_intent(
-        service_name=service_name,
-        vni=vni,
-        evi=evi,
-        interface_name=interface_name,
-        vlan_id=vlan_id,
-        target_nodes=target_nodes,
-    )
-    if error is not None:
-        return error
-
-    results = []
     vxlan_iface_name = f"vxlan0.{vni}"
     subif_name = f"{interface_name}.{vlan_id}"
 
+    iface_path = f"/interface[name={interface_name}]"
+    iface_value = {
+        "admin-state": "enable",
+        "vlan-tagging": True,
+        "subinterface": [{
+            "index": vlan_id,
+            "type": "bridged",
+            "admin-state": "enable",
+            "vlan": {
+                "encap": {
+                    "single-tagged": {"vlan-id": vlan_id}
+                }
+            },
+        }],
+    }
+    vxlan_path = f"/tunnel-interface[name=vxlan0]/vxlan-interface[index={vni}]"
+    vxlan_value = {
+        "index": vni,
+        "type": "bridged",
+        "ingress": {"vni": vni},
+    }
+
+    # Phase 1: attempt provisioning on every node and collect results.
+    node_results: dict[str, dict] = {}
     for host, rd_suffix in target_nodes.items():
         rd = f"{evi}:{rd_suffix}"
         rt = f"target:65000:{evi}"
 
-        # Step 1: Enable vlan-tagging on the access interface and create the
-        # bridged subinterface with the requested VLAN ID.
         gc1 = _make_gc(host)
-        iface_path = f"/interface[name={interface_name}]"
-        iface_value = {
-            "admin-state": "enable",
-            "vlan-tagging": True,
-            "subinterface": [{
-                "index": vlan_id,
-                "type": "bridged",
-                "admin-state": "enable",
-                "vlan": {
-                    "encap": {
-                        "single-tagged": {"vlan-id": vlan_id}
-                    }
-                },
-            }],
-        }
         with _suppress_output():
             r1 = set_path(gc1, iface_path, iface_value, operation="update")
 
-        # Step 2: Create the vxlan-interface under tunnel-interface vxlan0
         gc2 = _make_gc(host)
-        vxlan_path = f"/tunnel-interface[name=vxlan0]/vxlan-interface[index={vni}]"
-        vxlan_value = {
-            "index": vni,
-            "type": "bridged",
-            "ingress": {"vni": vni},
-        }
         with _suppress_output():
             r2 = set_path(gc2, vxlan_path, vxlan_value, operation="update")
 
-        # Step 3: Create the MAC-VRF network-instance with the access interface
-        # and the vxlan-interface attached.
         gc3 = _make_gc(host)
         ni_path = f"/network-instance[name={service_name}]"
         ni_value = {
@@ -353,19 +366,41 @@ def provision_mac_vrf(
         with _suppress_output():
             r3 = set_path(gc3, ni_path, ni_value, operation="update")
 
-        if r1 and r2 and r3:
-            results.append(
-                f"{host}: SUCCESS — {service_name} (VNI={vni}, EVI={evi}, "
-                f"iface={subif_name}, RD={rd}, RT={rt}) provisioned."
-            )
-        else:
-            results.append(
-                f"{host}: PARTIAL FAILURE — "
-                f"subinterface={'OK' if r1 else 'FAIL'}, "
-                f"vxlan-interface={'OK' if r2 else 'FAIL'}, "
-                f"network-instance={'OK' if r3 else 'FAIL'}."
-            )
+        node_results[host] = {"r1": r1, "r2": r2, "r3": r3, "rd": rd, "rt": rt}
 
+    # Phase 2: if any node failed, roll back all nodes that had partial changes.
+    failed = {h: r for h, r in node_results.items() if not (r["r1"] and r["r2"] and r["r3"])}
+    if failed:
+        rolled_back = []
+        for host, r in node_results.items():
+            if r["r1"] or r["r2"] or r["r3"]:
+                _rollback_mac_vrf(host, service_name, vni, interface_name, vlan_id)
+                rolled_back.append(host)
+
+        lines = []
+        for host, r in node_results.items():
+            lines.append(
+                f"{host}: {'FAILED' if host in failed else 'rolled back'} — "
+                f"subinterface={'OK' if r['r1'] else 'FAIL'}, "
+                f"vxlan-interface={'OK' if r['r2'] else 'FAIL'}, "
+                f"network-instance={'OK' if r['r3'] else 'FAIL'}."
+            )
+        rollback_note = (
+            f"All changes rolled back on: {', '.join(rolled_back)}."
+            if rolled_back else "No rollback needed."
+        )
+        return (
+            "ERROR: Provisioning failed — no service was created.\n"
+            + "\n".join(lines) + "\n" + rollback_note
+        )
+
+    # All nodes succeeded.
+    results = []
+    for host, r in node_results.items():
+        results.append(
+            f"{host}: SUCCESS — {service_name} (VNI={vni}, EVI={evi}, "
+            f"iface={subif_name}, RD={r['rd']}, RT={r['rt']}) provisioned."
+        )
     return "\n".join(results)
 
 
@@ -473,8 +508,7 @@ root_agent = Agent(
     description="AI agent for provisioning EVPN MAC-VRF services on Nokia SRLinux leaf nodes via gNMI.",
     instruction="""You are an EVPN network provisioning assistant for a Nokia SRLinux Containerlab topology.
 
-The topology has up to four leaf nodes (leaf1–leaf4). The underlay (eBGP) and overlay
-(EVPN iBGP via spine route-reflectors) are already operational.
+The underlay (eBGP) and overlay (EVPN iBGP via spine route-reflectors) are already operational.
 
 Tools available:
 - list_nodes()
@@ -482,6 +516,9 @@ Tools available:
 - list_interfaces(nodes=None)
     Lists all interfaces and their existing subinterfaces/VLAN IDs on the specified leaves.
     Pass a list of hostnames to limit the query; omit to query all nodes.
+- validate_provision_intent(service_name, vni, evi, interface_name, vlan_id, nodes=None)
+    Validates all MAC-VRF parameters without making any changes. Returns "OK" or an
+    error string. MUST be called before provision_mac_vrf().
 - provision_mac_vrf(service_name, vni, evi, interface_name, vlan_id, nodes=None)
     Creates a MAC-VRF EVPN service on the specified leaf nodes (default: all nodes).
     Configures a bridged subinterface on the access interface (with the given VLAN ID),
@@ -492,26 +529,31 @@ Tools available:
     Removes the MAC-VRF network-instance, vxlan tunnel interface, and access
     subinterface from the specified leaves.
 
-Node selection rules:
+Interface selection:
+- If user specifies an interface as e-1/12 assume it is ethernet-1/12. Similar for e-1/1 → ethernet-1/1, etc.
+- Only ethernet-1/1 through ethernet-1/58 are valid.
+
+Node selection:
 - If the user specifies particular leaves (e.g. "on leaf1 and leaf3"), pass
   nodes=["clab-evpn-leaf1", "clab-evpn-leaf3"] to the relevant tool.
-- If the user says "all leaves" or does not mention specific nodes, omit the nodes
-  parameter (or pass None) so all topology nodes are used.
+- If the user says "all leaves" or does not mention specific nodes, omit nodes so all
+  topology nodes are used.
 - Call list_nodes() if the user asks which nodes are available.
 
-Provisioning workflow — follow these steps every time:
-1. Determine the target nodes from the user's request (see node selection rules above).
-2. Call list_interfaces(nodes=<target>) to inspect the selected nodes.
-3. From the results, choose:
-   - interface_name: pick a downlink access interface (e.g. ethernet-1/1). Avoid uplink
-     interfaces (ethernet-1/51, ethernet-1/52) and system0.
-   - vlan_id: pick the lowest integer >= 2 that is NOT already used as a subinterface
-     index on that interface. Use the same vlan_id on all target nodes.
-   - evi and vni: use the same value as vlan_id unless the user specifies otherwise.
-   - service_name: derive from what the user described (e.g. "MAC-VRF 100").
-4. Call provision_mac_vrf() with the chosen values and the target nodes list.
-5. Call get_mac_vrf_status() to confirm the service is active.
-6. Always finish by printing this exact summary block:
+Provisioning workflow:
+1. Determine the service parameters from the user's request:
+   - service_name: derive from what the user described (e.g. "MAC-VRF-100").
+   - interface_name: always consider user input and do not default to any available interface.
+     If the user does not specify an interface, call list_interfaces() and let the user choose one.
+   - vlan_id, vni, evi: use the value the user provides, or pick 2 if unspecified.
+2. Call validate_provision_intent() with the chosen values.
+   - If it returns an error about the interface, call list_interfaces() to find a valid one
+     and propose it to the user.
+   - If it reports a vlan_id conflict, call list_interfaces() to find a free VLAN ID and retry.
+   - Do NOT call provision_mac_vrf() until validate_provision_intent() returns "OK" for all nodes.
+3. Call provision_mac_vrf() with the validated values.
+4. Call get_mac_vrf_status() to confirm the service is active.
+5. Always finish by printing this exact summary block:
 
    Service provisioned successfully
    ─────────────────────────────────────────
@@ -534,7 +576,7 @@ General rules:
 - Use the same integer value for vni and evi.
 - Report any failure clearly and per node.
 """,
-    tools=[list_nodes, list_interfaces, provision_mac_vrf, get_mac_vrf_status, delete_mac_vrf],
+    tools=[list_nodes, list_interfaces, validate_provision_intent, provision_mac_vrf, get_mac_vrf_status, delete_mac_vrf],
 )
 
 
