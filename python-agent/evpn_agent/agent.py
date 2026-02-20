@@ -3,10 +3,12 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
 from dotenv import load_dotenv
+from pydantic import BaseModel, Field, field_validator, ValidationError
 
 # Load .env from the same directory as this file
 load_dotenv(Path(__file__).parent / ".env")
@@ -58,6 +60,103 @@ def _suppress_output():
     """Redirect stdout to suppress verbose print output from gnmi_srlinux."""
     with contextlib.redirect_stdout(io.StringIO()):
         yield
+
+
+# ---------------------------------------------------------------------------
+# Intent validator
+# ---------------------------------------------------------------------------
+
+_FORBIDDEN_INTERFACES = {"ethernet-1/51", "ethernet-1/52", "system0", "mgmt0"}
+
+
+class _ProvisionIntent(BaseModel):
+    """Pydantic model for static validation of provision_mac_vrf parameters."""
+
+    service_name: str = Field(..., min_length=1, strip_whitespace=True)
+    vni: int = Field(..., ge=1, le=16_777_215)
+    evi: int = Field(..., ge=1, le=65_535)
+    vlan_id: int = Field(..., ge=2, le=4094)
+    interface_name: str
+
+    @field_validator("interface_name")
+    @classmethod
+    def validate_interface_name(cls, v: str) -> str:
+        if v in _FORBIDDEN_INTERFACES:
+            raise ValueError(
+                f"{v!r} is a forbidden interface. "
+                "Do not use uplinks (ethernet-1/51, ethernet-1/52), system0, or mgmt0."
+            )
+        if not re.match(r"^ethernet-1/[1-4]$", v):
+            raise ValueError(
+                f"{v!r} is not a valid access port. "
+                "Only ethernet-1/1 through ethernet-1/4 are permitted."
+            )
+        return v
+
+
+def _validate_provision_intent(
+    service_name: str,
+    vni: int,
+    evi: int,
+    interface_name: str,
+    vlan_id: int,
+) -> "str | None":
+    """
+    Validate provisioning parameters before any gNMI SET is attempted.
+
+    Layer 1 — Pydantic static checks (no network calls):
+        Instantiates _ProvisionIntent. If any field is invalid, Pydantic
+        collects ALL errors and raises ValidationError. All problems are
+        returned in one error string so the LLM can fix everything at once.
+
+    Layer 2 — Dynamic checks (gNMI GET, both leaf nodes):
+        - No network-instance already named service_name
+        - No subinterface with index vlan_id already on interface_name
+
+    Returns None on success, or an error string describing all failures.
+    """
+    # --- Layer 1: Pydantic static validation ---
+    try:
+        _ProvisionIntent(
+            service_name=service_name,
+            vni=vni,
+            evi=evi,
+            interface_name=interface_name,
+            vlan_id=vlan_id,
+        )
+    except ValidationError as e:
+        messages = []
+        for err in e.errors():
+            field = err["loc"][0] if err["loc"] else "unknown"
+            messages.append(f"  - {field}: {err['msg']}")
+        return "Validation error(s):\n" + "\n".join(messages)
+
+    # --- Layer 2: Dynamic conflict detection via gNMI GET ---
+    for host in NODES:
+        # Check: network-instance with this name already exists?
+        gc = _make_gc(host)
+        with _suppress_output():
+            existing_ni = get_path(gc, f"/network-instance[name={service_name}]")
+        if existing_ni is not None:
+            return (
+                f"Conflict error: a network-instance named {service_name!r} already exists "
+                f"on {host}. Choose a different service_name or delete the existing service first."
+            )
+
+        # Check: vlan_id already used as a subinterface index on interface_name?
+        gc = _make_gc(host)
+        with _suppress_output():
+            existing_subif = get_path(
+                gc, f"/interface[name={interface_name}]/subinterface[index={vlan_id}]"
+            )
+        if existing_subif is not None:
+            return (
+                f"Conflict error: subinterface index {vlan_id} already exists on "
+                f"{interface_name} of {host}. "
+                "Choose a different vlan_id. Call list_interfaces() to see which VLAN IDs are in use."
+            )
+
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -114,6 +213,17 @@ def provision_mac_vrf(
     Returns:
         A string summarising per-node provisioning results (success or failure).
     """
+    # Validate intent before touching the network.
+    error = _validate_provision_intent(
+        service_name=service_name,
+        vni=vni,
+        evi=evi,
+        interface_name=interface_name,
+        vlan_id=vlan_id,
+    )
+    if error is not None:
+        return error
+
     results = []
     vxlan_iface_name = f"vxlan0.{vni}"
     subif_name = f"{interface_name}.{vlan_id}"
