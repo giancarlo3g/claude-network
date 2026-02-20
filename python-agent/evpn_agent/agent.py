@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+import yaml
+
 from dotenv import load_dotenv
 from pydantic import BaseModel, Field, field_validator, ValidationError
 
@@ -25,13 +27,33 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 # ---------------------------------------------------------------------------
-# Node registry
+# Node registry — dynamically discovered from the containerlab topology YAML
 # rd_suffix is used to build node-specific Route Distinguishers: {evi}:{suffix}
 # ---------------------------------------------------------------------------
-NODES = {
-    "clab-evpn-leaf1": "11",
-    "clab-evpn-leaf2": "12",
-}
+
+_TOPOLOGY_FILE = Path(__file__).parent.parent.parent / "containerlab" / "nokia-evpn.clab.yml"
+
+
+def _load_nodes_from_topology() -> dict[str, str]:
+    """Parse the containerlab YAML and return {fqdn: rd_suffix} for all SR Linux leaf nodes."""
+    with open(_TOPOLOGY_FILE) as f:
+        topo = yaml.safe_load(f)
+    topo_name = topo["name"]
+    nodes_dict = {}
+    for node_name, node_cfg in topo.get("topology", {}).get("nodes", {}).items():
+        if node_cfg.get("kind") != "nokia_srlinux":
+            continue
+        m = re.match(r"leaf(\d+)$", node_name)
+        if not m:
+            continue
+        leaf_num = int(m.group(1))
+        fqdn = f"clab-{topo_name}-{node_name}"
+        rd_suffix = str(10 + leaf_num)  # leaf1→"11", leaf2→"12", leaf3→"13", leaf4→"14"
+        nodes_dict[fqdn] = rd_suffix
+    return nodes_dict
+
+
+NODES = _load_nodes_from_topology()
 
 GNMI_PORT = 57400
 GNMI_USER = "admin"
@@ -100,6 +122,7 @@ def _validate_provision_intent(
     evi: int,
     interface_name: str,
     vlan_id: int,
+    target_nodes: dict[str, str] | None = None,
 ) -> "str | None":
     """
     Validate provisioning parameters before any gNMI SET is attempted.
@@ -109,7 +132,7 @@ def _validate_provision_intent(
         collects ALL errors and raises ValidationError. All problems are
         returned in one error string so the LLM can fix everything at once.
 
-    Layer 2 — Dynamic checks (gNMI GET, both leaf nodes):
+    Layer 2 — Dynamic checks (gNMI GET, target leaf nodes):
         - No network-instance already named service_name
         - No subinterface with index vlan_id already on interface_name
 
@@ -131,8 +154,10 @@ def _validate_provision_intent(
             messages.append(f"  - {field}: {err['msg']}")
         return "Validation error(s):\n" + "\n".join(messages)
 
+    nodes_to_check = target_nodes if target_nodes is not None else NODES
+
     # --- Layer 2: Dynamic conflict detection via gNMI GET ---
-    for host in NODES:
+    for host in nodes_to_check:
         # Check: network-instance with this name already exists?
         gc = _make_gc(host)
         with _suppress_output():
@@ -163,19 +188,41 @@ def _validate_provision_intent(
 # Tool functions
 # ---------------------------------------------------------------------------
 
-def list_interfaces() -> str:
+def list_nodes() -> str:
     """
-    List all interfaces and their subinterfaces on both leaf nodes.
+    Return the SR Linux leaf nodes available in the topology.
 
-    Queries /interface on clab-evpn-leaf1 and clab-evpn-leaf2 to show
-    what interfaces exist and which VLAN IDs (subinterfaces) are already in use.
+    Reads the containerlab YAML at startup so the list always reflects
+    the declared topology, not runtime state.
+
+    Returns:
+        A formatted string listing each node's hostname and RD suffix.
+    """
+    lines = [f"  • {host} (RD suffix: {rd})" for host, rd in NODES.items()]
+    return "Available leaf nodes:\n" + "\n".join(lines)
+
+
+def list_interfaces(nodes: list[str] | None = None) -> str:
+    """
+    List all interfaces and their subinterfaces on the specified leaf nodes.
+
+    Queries /interface on the selected leaves to show what interfaces exist
+    and which VLAN IDs (subinterfaces) are already in use.
     Call this before provisioning to choose an available interface and VLAN ID.
+
+    Args:
+        nodes: Optional list of node hostnames to query (e.g. ["clab-evpn-leaf1"]).
+               If omitted, all nodes in the topology are queried.
 
     Returns:
         A JSON-formatted string with interface data from each node.
     """
+    target_nodes = {h: r for h, r in NODES.items() if nodes is None or h in nodes}
+    if not target_nodes:
+        return f"Error: none of the requested nodes {nodes} are in the topology."
+
     results = {}
-    for host in NODES:
+    for host in target_nodes:
         gc = _make_gc(host)
         with _suppress_output():
             interfaces = get_path(gc, "/interface[name=ethernet-1/*]/name")
@@ -193,13 +240,14 @@ def provision_mac_vrf(
     evi: int,
     interface_name: str,
     vlan_id: int,
+    nodes: list[str] | None = None,
 ) -> str:
     """
-    Provision an EVPN MAC-VRF service on both clab-evpn-leaf1 and clab-evpn-leaf2.
+    Provision an EVPN MAC-VRF service on the specified leaf nodes.
 
     Creates a bridged subinterface on the specified access interface, a VXLAN
     tunnel interface, and a MAC-VRF network instance with BGP-EVPN and BGP-VPN
-    control plane on each leaf node via gNMI.
+    control plane on each target leaf node via gNMI.
 
     Args:
         service_name: Human-readable name for the MAC-VRF (e.g. "MAC-VRF 100").
@@ -209,10 +257,16 @@ def provision_mac_vrf(
                         Call list_interfaces() first to see available interfaces.
         vlan_id: VLAN ID for the bridged subinterface (e.g. 100). Also used as
                  the subinterface index. Must not conflict with existing subinterfaces.
+        nodes: Optional list of node hostnames to provision on (e.g. ["clab-evpn-leaf1",
+               "clab-evpn-leaf3"]). If omitted, all nodes in the topology are provisioned.
 
     Returns:
         A string summarising per-node provisioning results (success or failure).
     """
+    target_nodes = {h: r for h, r in NODES.items() if nodes is None or h in nodes}
+    if not target_nodes:
+        return f"Error: none of the requested nodes {nodes} are in the topology."
+
     # Validate intent before touching the network.
     error = _validate_provision_intent(
         service_name=service_name,
@@ -220,6 +274,7 @@ def provision_mac_vrf(
         evi=evi,
         interface_name=interface_name,
         vlan_id=vlan_id,
+        target_nodes=target_nodes,
     )
     if error is not None:
         return error
@@ -228,7 +283,7 @@ def provision_mac_vrf(
     vxlan_iface_name = f"vxlan0.{vni}"
     subif_name = f"{interface_name}.{vlan_id}"
 
-    for host, rd_suffix in NODES.items():
+    for host, rd_suffix in target_nodes.items():
         rd = f"{evi}:{rd_suffix}"
         rt = f"target:65000:{evi}"
 
@@ -314,22 +369,27 @@ def provision_mac_vrf(
     return "\n".join(results)
 
 
-def get_mac_vrf_status(service_name: str) -> str:
+def get_mac_vrf_status(service_name: str, nodes: list[str] | None = None) -> str:
     """
-    Retrieve the current configuration of a MAC-VRF from both leaf nodes.
+    Retrieve the current configuration of a MAC-VRF from the specified leaf nodes.
 
-    Queries the network-instance for the named MAC-VRF on clab-evpn-leaf1
-    and clab-evpn-leaf2 via gNMI GET.
+    Queries the network-instance for the named MAC-VRF on the target nodes via gNMI GET.
 
     Args:
         service_name: The MAC-VRF name to query (e.g. "MAC-VRF 100").
+        nodes: Optional list of node hostnames to query (e.g. ["clab-evpn-leaf1"]).
+               If omitted, all nodes in the topology are queried.
 
     Returns:
         A JSON-formatted string with the config data from each node,
         or an error message if the service is not found.
     """
+    target_nodes = {h: r for h, r in NODES.items() if nodes is None or h in nodes}
+    if not target_nodes:
+        return f"Error: none of the requested nodes {nodes} are in the topology."
+
     results = {}
-    for host in NODES:
+    for host in target_nodes:
         gc = _make_gc(host)
         path = f"/network-instance[name={service_name}]"
         with _suppress_output():
@@ -344,9 +404,10 @@ def delete_mac_vrf(
     vni: int,
     interface_name: str,
     vlan_id: int,
+    nodes: list[str] | None = None,
 ) -> str:
     """
-    Delete an EVPN MAC-VRF service from both clab-evpn-leaf1 and clab-evpn-leaf2.
+    Delete an EVPN MAC-VRF service from the specified leaf nodes.
 
     Deletion order matters: the network-instance is removed first (releasing
     references), then the vxlan-interface, then the access subinterface.
@@ -357,13 +418,19 @@ def delete_mac_vrf(
         interface_name: The access interface whose subinterface was attached
                         (e.g. "ethernet-1/1").
         vlan_id: The VLAN ID / subinterface index that was provisioned (e.g. 100).
+        nodes: Optional list of node hostnames to delete from (e.g. ["clab-evpn-leaf1"]).
+               If omitted, all nodes in the topology are targeted.
 
     Returns:
         A string summarising the deletion result for each node.
     """
+    target_nodes = {h: r for h, r in NODES.items() if nodes is None or h in nodes}
+    if not target_nodes:
+        return f"Error: none of the requested nodes {nodes} are in the topology."
+
     results = []
 
-    for host in NODES:
+    for host in target_nodes:
         # Step 1: Delete network-instance first — holds references to both
         # the vxlan-interface and the access subinterface.
         gc1 = _make_gc(host)
@@ -406,34 +473,45 @@ root_agent = Agent(
     description="AI agent for provisioning EVPN MAC-VRF services on Nokia SRLinux leaf nodes via gNMI.",
     instruction="""You are an EVPN network provisioning assistant for a Nokia SRLinux Containerlab topology.
 
-You manage two leaf nodes: clab-evpn-leaf1 (system IP 10.0.0.11) and clab-evpn-leaf2 (system IP 10.0.0.12).
-The underlay (eBGP) and overlay (EVPN iBGP via spine route-reflectors) are already operational.
+The topology has up to four leaf nodes (leaf1–leaf4). The underlay (eBGP) and overlay
+(EVPN iBGP via spine route-reflectors) are already operational.
 
 Tools available:
-- list_interfaces()
-    Lists all interfaces and their existing subinterfaces/VLAN IDs on both leaves.
-- provision_mac_vrf(service_name, vni, evi, interface_name, vlan_id)
-    Creates a MAC-VRF EVPN service on BOTH leaf nodes simultaneously.
+- list_nodes()
+    Lists all SR Linux leaf nodes discovered from the topology YAML, with their RD suffixes.
+- list_interfaces(nodes=None)
+    Lists all interfaces and their existing subinterfaces/VLAN IDs on the specified leaves.
+    Pass a list of hostnames to limit the query; omit to query all nodes.
+- provision_mac_vrf(service_name, vni, evi, interface_name, vlan_id, nodes=None)
+    Creates a MAC-VRF EVPN service on the specified leaf nodes (default: all nodes).
     Configures a bridged subinterface on the access interface (with the given VLAN ID),
     a VXLAN tunnel interface, and a network-instance with BGP-EVPN and BGP-VPN.
-- get_mac_vrf_status(service_name)
-    Reads the current MAC-VRF configuration from both leaves via gNMI GET.
-- delete_mac_vrf(service_name, vni, interface_name, vlan_id)
+- get_mac_vrf_status(service_name, nodes=None)
+    Reads the current MAC-VRF configuration from the specified leaves via gNMI GET.
+- delete_mac_vrf(service_name, vni, interface_name, vlan_id, nodes=None)
     Removes the MAC-VRF network-instance, vxlan tunnel interface, and access
-    subinterface from both leaves.
+    subinterface from the specified leaves.
+
+Node selection rules:
+- If the user specifies particular leaves (e.g. "on leaf1 and leaf3"), pass
+  nodes=["clab-evpn-leaf1", "clab-evpn-leaf3"] to the relevant tool.
+- If the user says "all leaves" or does not mention specific nodes, omit the nodes
+  parameter (or pass None) so all topology nodes are used.
+- Call list_nodes() if the user asks which nodes are available.
 
 Provisioning workflow — follow these steps every time:
-1. Call list_interfaces() to inspect both nodes.
-2. From the results, choose:
+1. Determine the target nodes from the user's request (see node selection rules above).
+2. Call list_interfaces(nodes=<target>) to inspect the selected nodes.
+3. From the results, choose:
    - interface_name: pick a downlink access interface (e.g. ethernet-1/1). Avoid uplink
      interfaces (ethernet-1/51, ethernet-1/52) and system0.
    - vlan_id: pick the lowest integer >= 2 that is NOT already used as a subinterface
-     index on that interface. Use the same vlan_id on both nodes.
+     index on that interface. Use the same vlan_id on all target nodes.
    - evi and vni: use the same value as vlan_id unless the user specifies otherwise.
    - service_name: derive from what the user described (e.g. "MAC-VRF 100").
-3. Call provision_mac_vrf() with the chosen values.
-4. Call get_mac_vrf_status() to confirm the service is active.
-5. Always finish by printing this exact summary block:
+4. Call provision_mac_vrf() with the chosen values and the target nodes list.
+5. Call get_mac_vrf_status() to confirm the service is active.
+6. Always finish by printing this exact summary block:
 
    Service provisioned successfully
    ─────────────────────────────────────────
@@ -442,12 +520,12 @@ Provisioning workflow — follow these steps every time:
    Subinterface  : <interface_name>.<vlan_id>
    VLAN ID       : <vlan_id>
    VNI / EVI     : <vni>
-   Nodes         : clab-evpn-leaf1, clab-evpn-leaf2
+   Nodes         : <comma-separated list of provisioned nodes>
    ─────────────────────────────────────────
 
 Deletion workflow:
 1. Call get_mac_vrf_status() to confirm the service exists and retrieve its parameters.
-2. Call delete_mac_vrf() with the correct vni, interface_name, and vlan_id.
+2. Call delete_mac_vrf() with the correct vni, interface_name, vlan_id, and nodes.
 3. Report the outcome.
 
 General rules:
@@ -456,7 +534,7 @@ General rules:
 - Use the same integer value for vni and evi.
 - Report any failure clearly and per node.
 """,
-    tools=[list_interfaces, provision_mac_vrf, get_mac_vrf_status, delete_mac_vrf],
+    tools=[list_nodes, list_interfaces, provision_mac_vrf, get_mac_vrf_status, delete_mac_vrf],
 )
 
 
