@@ -264,7 +264,7 @@ def _format_sros_bgp_summary(
     lines.append(f"No. of Peers: {len(neighbors)}")
     lines.append(sep_eq)
 
-    return "```\n" + "\n".join(lines) + "\n```"
+    return "``` \n" + "\n".join(lines) + "\n ``` \n"
 
 
 # ---------------------------------------------------------------------------
