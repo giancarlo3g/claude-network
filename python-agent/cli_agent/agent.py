@@ -1,11 +1,13 @@
 import asyncio
 import contextlib
 import io
+import json
 import os
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -35,13 +37,13 @@ _AGENT_DIR = Path(__file__).parent
 
 
 def _load_nodes_from_topology() -> dict[str, str]:
-    """Parse the containerlab YAML and return {fqdn: short_name} for all SR Linux nodes."""
+    """Parse the containerlab YAML and return {fqdn: short_name} for all gNMI-capable nodes."""
     with open(_TOPOLOGY_FILE) as f:
         topo = yaml.safe_load(f)
     topo_name = topo["name"]
     nodes_dict = {}
     for node_name, node_cfg in topo.get("topology", {}).get("nodes", {}).items():
-        if node_cfg.get("kind") != "nokia_srlinux":
+        if node_cfg.get("kind") == "linux":
             continue
         fqdn = f"clab-{topo_name}-{node_name}"
         nodes_dict[fqdn] = node_name
@@ -50,7 +52,7 @@ def _load_nodes_from_topology() -> dict[str, str]:
 
 def _load_commands() -> list[dict]:
     """Load the SROS command mapping YAML."""
-    yaml_path = _AGENT_DIR / "sros_commands.yaml"
+    yaml_path = _AGENT_DIR / "commands.yaml"
     with open(yaml_path) as f:
         data = yaml.safe_load(f)
     return data.get("commands", [])
@@ -64,32 +66,35 @@ def _load_example(filename: str) -> str:
 
 NODES = _load_nodes_from_topology()
 _COMMANDS = _load_commands()
-_BGP_SUMMARY_EXAMPLE = _load_example("bgp_summary.txt")
 
 GNMI_PORT = 57400
 GNMI_USER = "admin"
-AGENT_NAME = "SrosCLIAgent"
+AGENT_NAME = "CLIAgent"
 
 
 # ---------------------------------------------------------------------------
 # gNMI helpers
 # ---------------------------------------------------------------------------
 
-def _make_gc(host: str) -> gNMIclient:
+def _make_gc(host: str, node_os: str = "srlinux") -> gNMIclient:
     """
     Create a fresh gNMIclient for host.
 
     A new client must be created before every call to get_path because each
     function uses 'with gc:' internally, which opens and closes the gRPC
     channel, consuming the client object.
+
+    node_os controls the TLS mode:
+      "srlinux" → skip_verify=True  (SR Linux gNMI)
+      "sros"    → insecure=True     (SROS gNMI, no TLS)
     """
-    password = os.environ.get("SRL_PASSWORD", "NokiaSrl1!")
-    return gNMIclient(
-        target=(host, GNMI_PORT),
-        username=GNMI_USER,
-        password=password,
-        skip_verify=True,
-    )
+    if node_os == "sros":
+        password = os.environ.get("SROS_PASSWORD", "admin")
+        kwargs: dict = dict(target=(host, GNMI_PORT), username=GNMI_USER, password=password, insecure=True)
+    else:
+        password = os.environ.get("SRL_PASSWORD", "NokiaSrl1!")
+        kwargs: dict = dict(target=(host, GNMI_PORT), username=GNMI_USER, password=password, skip_verify=True)
+    return gNMIclient(**kwargs)
 
 
 @contextlib.contextmanager
@@ -97,90 +102,6 @@ def _suppress_output():
     """Redirect stdout to suppress verbose print output from gnmi_srlinux."""
     with contextlib.redirect_stdout(io.StringIO()):
         yield
-
-
-def _fetch_bgp_global(host: str, network_instance: str) -> dict | None:
-    """
-    Fetch BGP global state for a network-instance via gNMI.
-
-    Returns a dict with keys: router-id, autonomous-system, admin-state, oper-state.
-    Returns None on error.
-    """
-    path = f"/network-instance[name={network_instance}]/protocols/bgp"
-    gc = _make_gc(host)
-    with _suppress_output():
-        data = get_path(gc, path)
-    if data is None:
-        return None
-    return {
-        "router-id": data.get("router-id"),
-        "autonomous-system": data.get("autonomous-system"),
-        "admin-state": data.get("admin-state"),
-        "oper-state": data.get("oper-state"),
-    }
-
-
-def _fetch_bgp_neighbors(host: str, network_instance: str) -> list[dict]:
-    """
-    Fetch BGP neighbor state for a network-instance via gNMI.
-
-    Queries the full BGP path (same as _fetch_bgp_global) and extracts the
-    neighbor list from it. Wildcard list paths ([peer-address=*]) are avoided
-    because pygnmi's get_path returns only the first update found, losing all
-    but one neighbor.
-
-    Returns a list of neighbor dicts, one per peer.
-    """
-    path = f"/network-instance[name={network_instance}]/protocols/bgp"
-    gc = _make_gc(host)
-    with _suppress_output():
-        data = get_path(gc, path)
-
-    if data is None:
-        return []
-
-    raw_neighbors = data.get("neighbor", [])
-    if not raw_neighbors:
-        return []
-    if not isinstance(raw_neighbors, list):
-        raw_neighbors = [raw_neighbors]
-
-    result = []
-    for peer in raw_neighbors:
-        addr = peer.get("peer-address")
-        if addr is None:
-            continue
-
-        sent = 0
-        rcvd = 0
-        msgs = peer.get("messages", {})
-        if isinstance(msgs, dict):
-            sent = msgs.get("sent", {}).get("total-messages", 0) or 0
-            rcvd = msgs.get("received", {}).get("total-messages", 0) or 0
-
-        active = received_routes = sent_routes = 0
-        afi_safis = peer.get("afi-safi", [])
-        if not isinstance(afi_safis, list):
-            afi_safis = [afi_safis] if afi_safis else []
-        for afi in afi_safis:
-            state = afi.get("state", {}) or {}
-            active += state.get("active-routes", 0) or 0
-            received_routes += state.get("received-routes", 0) or 0
-            sent_routes += state.get("sent-routes", 0) or 0
-
-        result.append({
-            "peer-address": addr,
-            "peer-as": peer.get("peer-as"),
-            "session-state": peer.get("session-state"),
-            "last-established": peer.get("last-established"),
-            "messages_sent": sent,
-            "messages_received": rcvd,
-            "active_routes": active,
-            "received_routes": received_routes,
-            "sent_routes": sent_routes,
-        })
-
-    return result
 
 
 def _format_updown(last_established_ns) -> str:
@@ -207,64 +128,40 @@ def _format_updown(last_established_ns) -> str:
         return "N/A"
 
 
-def _format_sros_bgp_summary(
-    node: str,
-    network_instance: str,
-    bgp_global: dict,
-    neighbors: list[dict],
-) -> str:
+def _apply_format_updown(data: Any) -> Any:
+    """Recursively convert any 'last-established' nanosecond timestamps to 'Xd HH:MM:SS'."""
+    if isinstance(data, dict):
+        return {
+            k: (_format_updown(v) if k == "last-established" else _apply_format_updown(v))
+            for k, v in data.items()
+        }
+    if isinstance(data, list):
+        return [_apply_format_updown(item) for item in data]
+    return data
+
+
+def _fetch_gnmi_paths(host: str, paths: list[str], node_os: str = "srlinux") -> dict[str, Any]:
     """
-    Format BGP summary data in Nokia SROS CLI style.
+    Fetch gNMI data for a list of resolved paths.
 
-    Renders the ===== header, router-id/AS info, column headers,
-    per-neighbor two-line blocks, and No. of Peers footer.
+    Skips paths containing '*' (wildcard list selectors) because pygnmi's
+    get_path only returns the first update for wildcard paths, losing all
+    but one list entry. Parent paths (without wildcards) already contain
+    the full nested data including all list members.
+
+    node_os is forwarded to _make_gc to select the correct TLS mode.
+
+    Returns {path: data_or_None}.
     """
-    sep_eq = "=" * 79
-    sep_dash = "-" * 79
-    col_header = (
-        "                   AS PktRcvd InQ  Up/Down   State|Rcv/Act/Sent (Rib-out)"
-    )
-
-    lines = [
-        "\n" + sep_eq,
-        f"BGP Summary — Node: {node}  Network-Instance: {network_instance}",
-        sep_eq,
-        "Legend : D - Dynamic Neighbor",
-        sep_eq,
-        "Neighbor",
-        "Description",
-        col_header,
-        sep_dash,
-    ]
-
-    for nbr in neighbors:
-        addr = nbr.get("peer-address", "unknown")
-        peer_as = nbr.get("peer-as", 0) or 0
-        rcvd = nbr.get("messages_received", 0) or 0
-        session_state = nbr.get("session-state", "unknown") or "unknown"
-        updown = _format_updown(nbr.get("last-established"))
-        active = nbr.get("active_routes", 0) or 0
-        received = nbr.get("received_routes", 0) or 0
-        sent = nbr.get("sent_routes", 0) or 0
-
-        # Capitalize first letter of state to match SROS style
-        state_display = session_state.capitalize()
-        if state_display.lower() == "established":
-            state_str = f"{state_display}"
-        else:
-            state_str = f"{state_display} {received}/{active}/{sent}"
-
-        # Peer address on its own line, stats indented on next line
-        lines.append(addr)
-        lines.append(
-            f"{peer_as:>20}  {rcvd:>6}   0 {updown:>11} {state_str}"
-        )
-
-    lines.append(sep_dash)
-    lines.append(f"No. of Peers: {len(neighbors)}")
-    lines.append(sep_eq)
-
-    return "``` \n" + "\n".join(lines) + "\n ``` \n"
+    result = {}
+    for path in paths:
+        if "*" in path:
+            continue
+        gc = _make_gc(host, node_os)
+        with _suppress_output():
+            data = get_path(gc, path)
+        result[path] = data
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -278,6 +175,24 @@ def _build_system_prompt() -> str:
     # Escape curly braces in the embedded YAML so they are treated as literal text.
     commands_yaml = commands_yaml.replace("{", "<").replace("}", ">")
 
+    # Build per-command example sections dynamically from commands.yaml
+    example_sections = []
+    for cmd in _COMMANDS:
+        example_file = cmd.get("example_file")
+        if example_file:
+            example_text = _load_example(example_file).replace("{", "<").replace("}", ">")
+            cmd_name = cmd["command"].replace("{", "<").replace("}", ">")
+            example_sections.append(
+                f'### "{cmd_name}"\n```\n{example_text}\n```'
+            )
+    examples_block = "\n\n".join(example_sections) if example_sections else "(no examples loaded)"
+
+    supported_cmds = "\n".join(
+        f'- "{cmd["command"].replace("{", "<").replace("}", ">")}" '
+        f'→ call execute_command("{cmd["command"].replace("{", "<").replace("}", ">")}", node, network_instance)'
+        for cmd in _COMMANDS
+    )
+
     return f"""You are an SR Linux to SROS CLI translation agent.
 You fetch live state from SR Linux nodes via gNMI and render it in Nokia SROS CLI output format.
 
@@ -289,11 +204,10 @@ You fetch live state from SR Linux nodes via gNMI and render it in Nokia SROS CL
 {commands_yaml}
 ```
 
-## SROS Output Format Reference
-The following is a verbatim example of the SROS BGP summary output format you must match exactly:
-```
-{_BGP_SUMMARY_EXAMPLE}
-```
+## SROS Output Format Examples
+Use these verbatim examples as the formatting template. Match column alignment, separator lines, and spacing exactly.
+
+{examples_block}
 
 ## Behavior Rules
 
@@ -301,18 +215,27 @@ The following is a verbatim example of the SROS BGP summary output format you mu
 - Short names are accepted: "leaf1" → "clab-evpn-leaf1", "spine2" → "clab-evpn-spine2", etc.
 - If the user does not specify a node, call list_nodes() and ask which node to query.
 
-### SROS router name mapping
+### If node is SR Linux, use SROS router name mapping
 - "Base" or no router qualifier → network_instance="default"
 - "management" → network_instance="mgmt"
 
+### If node is SROS, use SR Linux router name mapping
+- "default" → network_instance="default"
+- "management" → network_instance="mgmt"
+
 ### Output rules
-- Return the tool output verbatim — do NOT paraphrase, summarize, or reformat it.
+- The execute_command tool returns raw JSON gNMI data.
+- Format that JSON into the SROS CLI output style shown in the matching example above.
+- Use the "fields_hint" key in the JSON to understand which data fields map to which columns.
+- For BGP summary: sum active-routes, received-routes, and sent-routes across all afi-safis per neighbor.
+- Timestamps in "last-established" fields are already converted to "Xd HH:MM:SS" format.
+- Wrap the final formatted output in a markdown code fence (```).
 - If a gNMI error occurs, report it explicitly with the node name and path that failed.
 - If a neighbor list is empty, still render the header/footer with "No. of Peers: 0".
 
 ### Supported commands
-- "show router bgp summary" → call show_router_bgp_summary(node, network_instance)
-- "show router bgp summary router <name>" → map router name and call accordingly
+Pass the command string exactly as shown (with angle-bracket placeholders replaced by the actual value):
+{supported_cmds}
 """
 
 
@@ -333,14 +256,17 @@ def list_nodes() -> str:
     return "Available SR Linux nodes:\n" + "\n".join(lines)
 
 
-def show_router_bgp_summary(node: str, network_instance: str = "default") -> str:
+def execute_command(command: str, node: str, network_instance: str = "default") -> str:
     """
-    Fetch BGP neighbor state from an SR Linux node and render it in SROS CLI format.
+    Execute an SROS CLI command by fetching the corresponding gNMI state from an SR Linux node.
 
-    Equivalent to the SROS command: show router bgp summary
-    (or: show router <network_instance> bgp summary)
+    Looks up the command in the SROS command catalog, fetches all mapped gNMI paths,
+    and returns the raw structured data as JSON. The LLM formats the JSON into SROS
+    CLI output using the example templates in the system prompt.
 
     Args:
+        command: The SROS CLI command string (e.g. "show router bgp summary").
+                      Must match a command in the catalog exactly.
         node: SR Linux node FQDN (e.g. "clab-evpn-leaf1") or short name (e.g. "leaf1").
               Use list_nodes() to see all available nodes.
         network_instance: SR Linux network-instance name. Maps from SROS router names:
@@ -348,9 +274,29 @@ def show_router_bgp_summary(node: str, network_instance: str = "default") -> str
                           Defaults to "default".
 
     Returns:
-        SROS-formatted BGP summary table, or an error string.
+        JSON string with raw gNMI data and field hints, or an error string.
     """
-    # Resolve short names (e.g. "leaf1" → "clab-evpn-leaf1")
+    def _cmd_to_pattern(s: str) -> re.Pattern:
+        """Convert a catalog command to a regex: {…}/<…> match one token, * matches anything."""
+        s = re.sub(r'[{<][^}>]*[}>]', r'\\S+', s)
+        s = re.sub(r'\\\*|\*', r'.*', s)
+        return re.compile(r'^\s*' + r'\s+'.join(s.split()) + r'\s*$', re.IGNORECASE)
+
+    # Find matching command in catalog (placeholders match any concrete value)
+    cmd_def = None
+    for cmd in _COMMANDS:
+        if _cmd_to_pattern(cmd["command"]).match(command):
+            cmd_def = cmd
+            break
+    if cmd_def is None:
+        available = ", ".join(c["command"] for c in _COMMANDS)
+        return f"Error: unknown command {command!r}. Supported commands: {available}"
+
+    # Apply SROS router name → SR Linux network-instance mapping
+    router_map = cmd_def.get("router_mapping", {})
+    network_instance = router_map.get(network_instance, network_instance)
+
+    # Resolve short node names to FQDNs
     resolved = None
     if node in NODES:
         resolved = node
@@ -359,22 +305,37 @@ def show_router_bgp_summary(node: str, network_instance: str = "default") -> str
             if short == node or fqdn.endswith(f"-{node}"):
                 resolved = fqdn
                 break
-
     if resolved is None:
         available = ", ".join(NODES.keys())
         return f"Error: node {node!r} not found in topology. Available nodes: {available}"
 
-    bgp_global = _fetch_bgp_global(resolved, network_instance)
-    if bgp_global is None:
+    # Resolve gNMI paths (substitute network_instance placeholder)
+    path_defs = cmd_def.get("paths", [])
+    resolved_paths = [
+        p["path"].replace("{network_instance}", network_instance)
+        for p in path_defs
+    ]
+
+    # Fetch gNMI data for all non-wildcard paths
+    node_os = cmd_def.get("node_os", "srlinux")
+    fetched = _fetch_gnmi_paths(resolved, resolved_paths, node_os)
+    if not fetched or all(v is None for v in fetched.values()):
         return (
-            f"Error: could not fetch BGP global state from {resolved} "
+            f"Error: could not fetch data from {resolved} "
             f"(network-instance: {network_instance}). "
             "Check that the node is reachable and the network-instance exists."
         )
 
-    neighbors = _fetch_bgp_neighbors(resolved, network_instance)
+    # Convert last-established nanosecond timestamps to human-readable format
+    processed = {path: _apply_format_updown(data) for path, data in fetched.items()}
 
-    return _format_sros_bgp_summary(resolved, network_instance, bgp_global, neighbors)
+    return json.dumps({
+        "node": resolved,
+        "network_instance": network_instance,
+        "command": command,
+        "fields_hint": path_defs,
+        "data": processed,
+    }, indent=2)
 
 
 # ---------------------------------------------------------------------------
@@ -386,7 +347,7 @@ root_agent = Agent(
     name=AGENT_NAME,
     description="Translates Nokia SR Linux gNMI state into SROS-style CLI output.",
     instruction=_build_system_prompt(),
-    tools=[list_nodes, show_router_bgp_summary],
+    tools=[list_nodes, execute_command],
 )
 
 

@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This repository automates the provisioning and monitoring of EVPN services on Nokia network devices using AI agents. Two agents are included:
 
 - **`evpn_agent`** — provisions/deletes EVPN MAC-VRF services on SR Linux leaf nodes via gNMI.
-- **`sros_cli_agent`** — fetches gNMI state from SR Linux nodes and renders it in SROS-style CLI output format, acting as a CLI translation layer.
+- **`cli_agent`** — fetches gNMI state from SR Linux nodes and renders it in SROS-style CLI output format, acting as a CLI translation layer.
 
 Both agents are built with Google ADK + LiteLLM and run against a Containerlab topology.
 
@@ -16,9 +16,9 @@ Both agents are built with Google ADK + LiteLLM and run against a Containerlab t
 - **`containerlab/`** — Containerlab topology (`nokia-evpn.clab.yml`) and pre-built startup configs for all nodes (2 SROS DCGWs, 2 SR Linux spines, 4 SR Linux leaves, 2 Linux clients). Deploy with `containerlab deploy` from this directory.
 - **`python-agent/`** — Python agent project (managed with `uv`). Contains both ADK-based agents and gNMI utility libraries.
   - **`evpn_agent/agent.py`** — Main Google ADK `root_agent` for EVPN provisioning.
-  - **`sros_cli_agent/agent.py`** — Google ADK `root_agent` for SROS CLI translation.
-  - **`sros_cli_agent/sros_commands.yaml`** — YAML mapping of SROS commands to SR Linux gNMI paths.
-  - **`sros_cli_agent/sros_output_examples/`** — Reference SROS CLI output examples used in the system prompt.
+  - **`cli_agent/agent.py`** — Google ADK `root_agent` for SROS CLI translation.
+  - **`cli_agent/sros_commands.yaml`** — YAML mapping of SROS commands to SR Linux gNMI paths.
+  - **`cli_agent/sros_output_examples/`** — Reference SROS CLI output examples used in the system prompt.
   - **`src/gnmi_srlinux.py`** — Interactive gNMI helper library for SR Linux (`get_path`, `set_path`, `sub_path`).
   - **`src/gnmi_sros.py`** — Interactive gNMI helper library for SROS (same API surface, `insecure=True` instead of `skip_verify`).
 - **`ollama/`** — Docker Compose setup for a local Ollama instance serving `qwen2.5:7b`.
@@ -49,12 +49,12 @@ uv run python -m evpn_agent.agent  # simple interactive CLI loop
 
 ```bash
 cd python-agent
-uv run adk run sros_cli_agent          # interactive ADK CLI session
-uv run adk web sros_cli_agent          # web UI
-uv run python -m sros_cli_agent.agent  # simple interactive CLI loop
+uv run adk run cli_agent          # interactive ADK CLI session
+uv run adk web cli_agent          # web UI
+uv run python -m cli_agent.agent  # simple interactive CLI loop
 ```
 
-Both agents read credentials from `python-agent/evpn_agent/.env` and `python-agent/sros_cli_agent/.env` respectively (`OPENAI_API_KEY`, `SRL_PASSWORD`).
+Both agents read credentials from `python-agent/evpn_agent/.env` and `python-agent/cli_agent/.env` respectively (`OPENAI_API_KEY`, `SRL_PASSWORD`).
 
 ## Architecture
 
@@ -79,9 +79,9 @@ All tools accept an optional `nodes` parameter (list of hostnames). If omitted t
 - Layer 1 (Pydantic): field ranges, interface format, forbidden interfaces (`ethernet-1/51`, `ethernet-1/52`, `system0`, `mgmt0`)
 - Layer 2 (live gNMI): no conflicting network-instance name, no duplicate VLAN ID on the target interface
 
-### sros_cli_agent
+### cli_agent
 
-The agent (`sros_cli_agent/agent.py`) exposes two tools to the LLM:
+The agent (`cli_agent/agent.py`) exposes two tools to the LLM:
 
 | Tool | Purpose |
 |------|---------|
@@ -109,7 +109,7 @@ Both agents dynamically discover nodes by parsing `containerlab/nokia-evpn.clab.
   ```
   Route Distinguishers are built as `{evi}:{rd_suffix}`. Route Targets use `target:65000:{evi}`.
 
-- `sros_cli_agent` discovers all `nokia_srlinux` nodes (leaves + spines) and maps FQDN to short name (e.g., `clab-evpn-leaf1` → `leaf1`).
+- `cli_agent` discovers all `nokia_srlinux` nodes (leaves + spines) and maps FQDN to short name (e.g., `clab-evpn-leaf1` → `leaf1`).
 
 ### Containerlab topology
 

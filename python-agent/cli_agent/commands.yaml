@@ -1,9 +1,10 @@
 commands:
-  - sros_command: "show router bgp summary"
-    sros_router_mapping:
+  - command: "show router bgp summary"
+    node_os: srlinux
+    router_mapping:
       Base: default
       management: mgmt
-    srlinux_paths:
+    paths:
       - path: "/network-instance[name={network_instance}]/protocols/bgp"
         fields: [router-id, autonomous-system, admin-state, oper-state]
       - path: "/network-instance[name={network_instance}]/protocols/bgp/neighbor[peer-address=*]"
@@ -13,4 +14,15 @@ commands:
         fields: [afi-safi-name, state/active-routes, state/received-routes, state/sent-routes]
         notes: "Sum active-routes across all AFI-SAFIs for Rcv/Act/Sent column"
     output_format: sros_bgp_summary
-    example_file: bgp_summary.txt
+    example_file: sros_bgp_summary.txt
+  - command: "show network-instance {network_instance} protocols bgp neighbor *"
+    node_os: sros
+    router_mapping:
+      default: Base
+      mgmt: management
+    paths:
+      - path: "/state/router[router-name={network_instance}]/bgp/statistics"
+        fields: [peers, operation-state]
+      - path: "/state/router[router-name={network_instance}]/bgp/neighbor[ip-address=*]/statistics"
+        fields: [session-state, peer-identifier]
+    example_file: srl_bgp_neighbor.txt

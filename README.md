@@ -7,7 +7,7 @@ Two agents are included:
 | Agent | Purpose |
 |-------|---------|
 | **`evpn_agent`** | Provisions and deletes EVPN MAC-VRF services on SR Linux leaf nodes |
-| **`sros_cli_agent`** | Fetches gNMI state from SR Linux nodes and renders it in SROS-style CLI output |
+| **`cli_agent`** | Fetches gNMI state from SR Linux nodes and renders it in SROS-style CLI output |
 
 ## Prerequisites
 
@@ -35,7 +35,7 @@ containerlab destroy
 
 ### 2. Configure credentials
 
-Create `python-agent/evpn_agent/.env` and `python-agent/sros_cli_agent/.env`:
+Create `python-agent/evpn_agent/.env` and `python-agent/cli_agent/.env`:
 
 ```
 OPENAI_API_KEY=<your-key>
@@ -53,9 +53,9 @@ uv run adk web evpn_agent          # web UI (opens browser)
 uv run python -m evpn_agent.agent  # simple interactive script
 
 # --- SROS CLI Agent ---
-uv run adk run sros_cli_agent          # interactive ADK CLI
-uv run adk web sros_cli_agent          # web UI (opens browser)
-uv run python -m sros_cli_agent.agent  # simple interactive script
+uv run adk run cli_agent          # interactive ADK CLI
+uv run adk web cli_agent          # web UI (opens browser)
+uv run python -m cli_agent.agent  # simple interactive script
 ```
 
 ## EVPN Agent
@@ -82,7 +82,7 @@ Example interaction:
 
 Returns a formatted table matching the SROS `show router bgp summary` layout, with router-id, AS, per-peer stats (packets, uptime, state, Rcv/Act/Sent routes), and peer count — sourced from SR Linux gNMI paths.
 
-Command-to-gNMI-path mappings are defined in `sros_cli_agent/sros_commands.yaml`. SROS router contexts map to SR Linux network-instances (e.g., `Base` → `default`, `management` → `mgmt`).
+Command-to-gNMI-path mappings are defined in `cli_agent/sros_commands.yaml`. SROS router contexts map to SR Linux network-instances (e.g., `Base` → `default`, `management` → `mgmt`).
 
 ## Using a Local Ollama Model
 
