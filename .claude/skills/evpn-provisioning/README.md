@@ -27,7 +27,7 @@ The skill drives `scripts/evpn_tool.py`. Run from the repository root:
 
 ```bash
 cd /home/giancarlo3g/claude-srl
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py <subcommand> [options]
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py <subcommand> [options]
 ```
 
 Set `SRL_PASSWORD` env var for the gNMI password (default: `NokiaSrl1!`).
@@ -49,27 +49,27 @@ Set `SRL_PASSWORD` env var for the gNMI password (default: `NokiaSrl1!`).
 
 ```bash
 # Check available interfaces
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py list-interfaces --nodes clab-evpn-leaf1,clab-evpn-leaf3
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py list-interfaces --nodes clab-evpn-leaf1,clab-evpn-leaf3
 
 # Validate first
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py validate \
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py validate \
   --service-name MAC-VRF-100 --vni 100 --evi 100 --interface ethernet-1/1 --vlan-id 100 \
   --nodes clab-evpn-leaf1,clab-evpn-leaf3
 
 # Provision
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py provision \
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py provision \
   --service-name MAC-VRF-100 --vni 100 --evi 100 --interface ethernet-1/1 --vlan-id 100 \
   --nodes clab-evpn-leaf1,clab-evpn-leaf3
 
 # Check status
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py status \
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py status \
   --service-name MAC-VRF-100
 ```
 
 ### Example: delete a service
 
 ```bash
-uv run --project python-agent python .claude/skills/evpn-provisioning/scripts/evpn_tool.py delete \
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py delete \
   --service-name MAC-VRF-100 --vni 100 --interface ethernet-1/1 --vlan-id 100
 ```
 

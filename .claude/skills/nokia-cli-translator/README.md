@@ -4,8 +4,8 @@ Bidirectionally translates Nokia network CLI output between SR Linux and SROS fo
 
 ## What it does
 
-- Query an **SR Linux** node → renders output in **SROS CLI style**
-- Query an **SROS** node → renders output in **SR Linux CLI style**
+- Ask an **SROS-style command** on an **SR Linux** node → renders output in **SROS CLI style**
+- Ask an **SR Linux-style command** on an **SROS** node → renders output in **SR Linux CLI style**
 
 This lets you work with either platform using the CLI syntax you're familiar with, regardless of the underlying node type.
 
@@ -14,45 +14,40 @@ This lets you work with either platform using the CLI syntax you're familiar wit
 Just describe what you want in natural language. Examples:
 
 - "Show me the BGP summary on leaf1 in SROS format"
-- "Translate the BGP summary from dcgw1 to SR Linux style"
 - "Run `show router bgp summary` on leaf2"
+- "Show `show network-instance default protocols bgp neighbor *` on dcgw1"
 - "What does dcgw1 look like in SR Linux format?"
-- "Compare BGP output between leaf1 and dcgw1"
 
-## Running the agent directly
+## CLI tool (direct use)
 
-### Interactive CLI
+Run from the repository root:
 
 ```bash
 cd /home/giancarlo3g/claude-srl
-uv run --project python-agent python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py
+uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand> [options]
 ```
 
-### ADK CLI or web UI
+Set `SRL_PASSWORD` / `SROS_PASSWORD` env vars for gNMI credentials (defaults: `NokiaSrl1!` / `NokiaSros1!`).
 
-```bash
-cd /home/giancarlo3g/claude-srl/.claude/skills/nokia-cli-translator/scripts
-uv run --project /home/giancarlo3g/claude-srl/python-agent adk run .
-uv run --project /home/giancarlo3g/claude-srl/python-agent adk web .
-```
+### Subcommands
 
-### Credentials
+| Subcommand | Purpose |
+|---|---|
+| `list-nodes` | List all nodes in the topology with their OS type |
+| `execute-command --command CMD --node NODE [--network-instance NI]` | Fetch gNMI state and return JSON for rendering |
 
-Create a `.env` file next to `nokia_cli_translator.py`:
-
-```env
-OPENAI_API_KEY=<your key>
-SRL_PASSWORD=NokiaSrl1!      # SR Linux gNMI password (this is the default)
-SROS_PASSWORD=admin          # SROS gNMI password (this is the default)
-```
+`--node` accepts short names (`leaf1`, `dcgw1`) or FQDNs. `--network-instance` defaults to `default`.
 
 ## Supported commands
 
-| Command | Queries | Output format |
-|---|---|---|
-| `show router bgp summary` | SR Linux node | SROS style |
-| `show network-instance <ni> protocols bgp neighbor *` | SR Linux node | SR Linux style |
-| `show router bgp neighbor *` | SROS node | SR Linux style |
+`show router bgp summary` is SROS CLI style. `show network-instance <ni> protocols bgp neighbor *` is SR Linux CLI style. The skill translates between them:
+
+| User requests | On node type | YANG paths used | Rendered as |
+|---|---|---|---|
+| `show router bgp summary` | SR Linux | SR Linux YANG | SROS CLI output |
+| `show network-instance <ni> protocols bgp neighbor *` | SROS | SROS YANG | SR Linux CLI output |
+
+The `--command` argument must exactly match one of the command strings in `scripts/commands.yaml`.
 
 ## Router / network-instance name mapping
 
@@ -63,30 +58,26 @@ SROS_PASSWORD=admin          # SROS gNMI password (this is the default)
 
 ## Adding new commands
 
-To extend the command catalog, add an entry to the `COMMANDS` list in `scripts/nokia_cli_translator.py`:
+Add an entry to `scripts/commands.yaml`:
 
-```python
-{
-    "command": "show router isis summary",   # CLI pattern; use {network_instance} as placeholder
-    "node_os": "srlinux",                    # node to query: "srlinux" or "sros"
-    "target_format": "sros",                 # rendered output style: "sros" or "srlinux"
-    "router_mapping": {"Base": "default"},   # SROS router name -> SR Linux network-instance
-    "paths": [
-        {
-            "path": "/network-instance[name={network_instance}]/protocols/isis",
-            "fields": ["admin-state", "instance"],
-        },
-    ],
-    "example_key": "sros_isis_summary",      # key into the EXAMPLES dict for format reference
-}
+```yaml
+- command: "show router isis summary"
+  node_os: srlinux
+  target_format: sros
+  router_mapping:
+    Base: default
+  paths:
+    - path: "/network-instance[name={network_instance}]/protocols/isis"
+      fields: ["admin-state", "instance"]
+  example_file: sros_isis_summary.txt
 ```
 
-Then add a matching entry to the `EXAMPLES` dict with a verbatim sample of the target output format. The LLM uses this sample as a formatting reference when rendering the translated output.
+Then add a matching `sros_isis_summary.txt` example file in `scripts/sros_output_examples/`.
 
 ## Topology context
 
 - SR Linux leaves: `clab-evpn-leaf1` through `clab-evpn-leaf4` (also accessible as `leaf1`–`leaf4`)
 - SR Linux spines: `clab-evpn-spine1`, `clab-evpn-spine2`
 - SROS DCGWs: `clab-evpn-dcgw1`, `clab-evpn-dcgw2`
-- gNMI port: `57400` (SR Linux), `57400` with `insecure=True` (SROS)
+- gNMI port: `57400` on all nodes
 - Node list is auto-discovered from `containerlab/nokia-evpn.clab.yml`
