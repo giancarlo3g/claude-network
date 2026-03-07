@@ -19,27 +19,29 @@ by fetching live gNMI state from the target node.
 - **SR Linux node** → renders output in **SROS CLI style**
 - **SROS node** → renders output in **SR Linux CLI style**
 
-## Agent Script
+## CLI Tool
 
-The agent is a self-contained Google ADK script (no external src/ imports):
+All operations go through `scripts/nokia_cli_translator.py` in this skill's base directory.
+Run it from the **repository root** (so it can find `containerlab/nokia-evpn.clab.yml`):
 
 ```bash
 cd /home/giancarlo3g/claude-srl
-uv run --project python-agent python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py
+uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand> [options]
 ```
 
-Or via ADK:
-
-```bash
-cd /home/giancarlo3g/claude-srl/.claude/skills/nokia-cli-translator/scripts
-uv run --project /home/giancarlo3g/claude-srl/python-agent adk run .
-uv run --project /home/giancarlo3g/claude-srl/python-agent adk web .
-```
-
-Credentials are read from a `.env` file next to the script:
-- `OPENAI_API_KEY` — LLM key
+Credentials are read from environment variables (defaults shown):
 - `SRL_PASSWORD` — SR Linux gNMI password (default: `NokiaSrl1!`)
-- `SROS_PASSWORD` — SROS gNMI password (default: `admin`)
+- `SROS_PASSWORD` — SROS gNMI password (default: `NokiaSros1!`)
+
+### Subcommands
+
+| Subcommand | Purpose |
+|---|---|
+| `list-nodes` | List all nodes in the topology with their OS type |
+| `execute-command --command CMD --node NODE [--network-instance NI]` | Fetch raw gNMI JSON for a CLI command |
+
+`--node` accepts short names (`leaf1`, `dcgw1`) or FQDNs.
+`--network-instance` defaults to `default` (SROS equivalent: `Base`).
 
 ## Supported Commands
 
@@ -60,30 +62,30 @@ Credentials are read from a `.env` file next to the script:
 
 When the user asks for a CLI translation:
 
-1. **Resolve the node** — accept short names (`leaf1`, `dcgw1`); call `list_nodes()` if unclear.
+1. **Resolve the node** — accept short names (`leaf1`, `dcgw1`); run `list-nodes` if unclear.
 2. **Identify the command** — map the user's intent to a catalog entry.
 3. **Determine the network-instance** — default to `default` (SROS: `Base`) unless specified.
-4. **Call `execute_command()`** — returns raw JSON gNMI state.
-5. **Render the output** — format the JSON into the target CLI style, wrapped in a code fence.
+4. **Run `execute-command`** — returns raw JSON with gNMI state and field hints.
+5. **Render the output** — use the `fields_hint` and `target_format` in the JSON to format the data into the target CLI style, wrapped in a code fence. Reference examples are in `scripts/sros_output_examples/`.
+
+## Output Format Examples
+
+Examples of the expected output format live in `scripts/sros_output_examples/`. Read the relevant file to match column alignment, separator lines, and spacing exactly.
 
 ## Adding New Commands
 
-To extend the catalog, add an entry to the `COMMANDS` list in `scripts/nokia_cli_translator.py`:
+To extend the catalog, add an entry to `scripts/commands.yaml`:
 
-```python
-{
-    "command": "show router isis summary",   # CLI pattern; use {network_instance} as placeholder
-    "node_os": "srlinux",                    # which node to query: "srlinux" or "sros"
-    "target_format": "sros",                 # rendered output style: "sros" or "srlinux"
-    "router_mapping": {"Base": "default"},   # router name -> network-instance mapping
-    "paths": [
-        {
-            "path": "/network-instance[name={network_instance}]/protocols/isis",
-            "fields": ["admin-state", "instance"],
-        },
-    ],
-    "example_key": "sros_isis_summary",      # key into the EXAMPLES dict for format reference
-}
+```yaml
+- command: "show router isis summary"
+  node_os: srlinux
+  target_format: sros
+  router_mapping:
+    Base: default
+  paths:
+    - path: "/network-instance[name={network_instance}]/protocols/isis"
+      fields: ["admin-state", "instance"]
+  example_file: sros_isis_summary.txt
 ```
 
-Then add a matching entry to the `EXAMPLES` dict in the same file with a verbatim sample of the target output format.
+Then add a matching `sros_isis_summary.txt` example file in `scripts/sros_output_examples/`.
