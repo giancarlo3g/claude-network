@@ -23,7 +23,7 @@ Run it from the **repository root** (so it can find `containerlab/nokia-evpn.cla
 
 ```bash
 cd /home/giancarlo3g/claude-srl
-uv run --project python-agent python <skill_base_dir>/scripts/evpn_tool.py <subcommand> [options]
+uv run python <skill_base_dir>/scripts/evpn_tool.py <subcommand> [options]
 ```
 
 `SRL_PASSWORD` env var sets the gNMI password (default: `NokiaSrl1!`).

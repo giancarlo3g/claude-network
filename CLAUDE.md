@@ -2,134 +2,74 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project Overview
+## Overview
 
-This repository automates the provisioning and monitoring of EVPN services on Nokia network devices using AI agents. Two agents are included:
+This repository automates Nokia SR Linux network operations using Claude Code skills backed by gNMI. The topology is a Clos fabric: 2 SR Linux spines, 4 SR Linux leaves, 2 SROS DCGWs, and 2 Linux clients — all deployed via Containerlab with eBGP underlay and EVPN iBGP overlay pre-configured.
 
-- **`evpn_agent`** — provisions/deletes EVPN MAC-VRF services on SR Linux leaf nodes via gNMI.
-- **`cli_agent`** — fetches gNMI state from SR Linux nodes and renders it in SROS-style CLI output format, acting as a CLI translation layer.
+## Environment Setup
 
-Both agents are built with Google ADK + LiteLLM and run against a Containerlab topology.
-
-## Repository Structure
-
-- **`containerlab/`** — Containerlab topology (`nokia-evpn.clab.yml`) and pre-built startup configs for all nodes (2 SROS DCGWs, 2 SR Linux spines, 4 SR Linux leaves, 2 Linux clients). Deploy with `containerlab deploy` from this directory.
-- **`python-agent/`** — Python agent project (managed with `uv`). Contains both ADK-based agents and gNMI utility libraries.
-  - **`evpn_agent/agent.py`** — Main Google ADK `root_agent` for EVPN provisioning.
-  - **`cli_agent/agent.py`** — Google ADK `root_agent` for SROS CLI translation.
-  - **`cli_agent/sros_commands.yaml`** — YAML mapping of SROS commands to SR Linux gNMI paths.
-  - **`cli_agent/sros_output_examples/`** — Reference SROS CLI output examples used in the system prompt.
-  - **`src/gnmi_srlinux.py`** — Interactive gNMI helper library for SR Linux (`get_path`, `set_path`, `sub_path`).
-  - **`src/gnmi_sros.py`** — Interactive gNMI helper library for SROS (same API surface, `insecure=True` instead of `skip_verify`).
-- **`ollama/`** — Docker Compose setup for a local Ollama instance serving `qwen2.5:7b`.
-
-## Development Setup
-
-This project uses [uv](https://docs.astral.sh/uv/) for Python dependency management (Python ≥ 3.13). No manual `venv` activation is needed — prefix commands with `uv run`.
+Python dependencies are managed with [uv](https://docs.astral.sh/uv/). The virtual environment is at `.venv/`.
 
 ```bash
-cd python-agent
-uv sync                  # Install/update dependencies
+uv sync          # install dependencies
 ```
 
-Key dependencies: `google-adk`, `litellm`, `pygnmi`, `pandas`.
+Credentials are set via environment variables (copy `.env_example` to `.env`):
+- `SRL_PASSWORD` — SR Linux gNMI password (default: `NokiaSrl1!`)
+- `SROS_PASSWORD` — SROS gNMI password (default: `NokiaSros1!`)
 
-## Running the Agents
-
-### EVPN Agent
+## Containerlab Topology
 
 ```bash
-cd python-agent
-uv run adk run evpn_agent          # interactive ADK CLI session
-uv run adk web evpn_agent          # web UI
-uv run python -m evpn_agent.agent  # simple interactive CLI loop
+cd containerlab
+containerlab deploy     # start the lab
+containerlab destroy    # tear it down
 ```
 
-### SROS CLI Agent
+Topology file: `containerlab/nokia-evpn.clab.yml`
+
+Node access:
+```bash
+ssh admin@clab-evpn-leaf1        # SR Linux leaves/spines
+ssh admin@clab-evpn-dcgw1        # SROS DCGWs
+docker exec -it clab-evpn-client1 bash  # Linux clients (no SSH)
+```
+
+## Claude Code Skills
+
+Skills live in `.claude/skills/` and are invoked by Claude Code based on user intent. Both scripts must be run from the **repository root**.
+
+### evpn-provisioning
+
+Manages EVPN MAC-VRF services on SR Linux leaf nodes via gNMI.
 
 ```bash
-cd python-agent
-uv run adk run cli_agent          # interactive ADK CLI session
-uv run adk web cli_agent          # web UI
-uv run python -m cli_agent.agent  # simple interactive CLI loop
+uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py <subcommand>
 ```
 
-Both agents read credentials from `python-agent/evpn_agent/.env` and `python-agent/cli_agent/.env` respectively (`OPENAI_API_KEY`, `SRL_PASSWORD`).
+Subcommands: `list-nodes`, `list-interfaces`, `validate`, `provision`, `status`, `delete`
+
+See `.claude/skills/evpn-provisioning/SKILL.md` for full workflow and parameter rules.
+
+### nokia-cli-translator
+
+Fetches live gNMI state and renders output in the opposite platform's CLI format (SR Linux ↔ SROS).
+
+```bash
+uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand>
+```
+
+Subcommands: `list-nodes`, `execute-command --command CMD --node NODE [--network-instance NI]`
+
+Command-to-gNMI-path mappings: `.claude/skills/nokia-cli-translator/scripts/commands.yaml`
+Output format examples: `.claude/skills/nokia-cli-translator/scripts/sros_output_examples/`
+
+See `.claude/skills/nokia-cli-translator/SKILL.md` for full workflow.
 
 ## Architecture
 
-### evpn_agent
-
-The agent (`evpn_agent/agent.py`) exposes six tools to the LLM:
-
-| Tool | Purpose |
-|------|---------|
-| `list_nodes()` | Returns all discovered SR Linux leaf nodes with their RD suffixes |
-| `list_interfaces(nodes)` | gNMI GET all interfaces/subinterfaces on specified leaves |
-| `validate_provision_intent(...)` | Two-layer validation (Pydantic + live gNMI checks) — no changes made |
-| `provision_mac_vrf(service_name, vni, evi, interface_name, vlan_id, nodes)` | gNMI SET — creates bridged subinterface + VXLAN tunnel interface + MAC-VRF network-instance; rolls back on failure |
-| `get_mac_vrf_status(service_name, nodes)` | gNMI GET the named network-instance from specified leaves |
-| `delete_mac_vrf(service_name, vni, interface_name, vlan_id, nodes)` | gNMI DELETE in order: network-instance → vxlan-interface → subinterface |
-
-All tools accept an optional `nodes` parameter (list of hostnames). If omitted the agent operates on all discovered leaves.
-
-**Two-phase provisioning:** `provision_mac_vrf` attempts all gNMI SET operations first; if any node fails it rolls back partial changes on all nodes before returning an error.
-
-**Validation:** `validate_provision_intent` runs before any provisioning:
-- Layer 1 (Pydantic): field ranges, interface format, forbidden interfaces (`ethernet-1/51`, `ethernet-1/52`, `system0`, `mgmt0`)
-- Layer 2 (live gNMI): no conflicting network-instance name, no duplicate VLAN ID on the target interface
-
-### cli_agent
-
-The agent (`cli_agent/agent.py`) exposes two tools to the LLM:
-
-| Tool | Purpose |
-|------|---------|
-| `list_nodes()` | Returns all discovered SR Linux nodes (leaves + spines) with FQDN and short names |
-| `show_router_bgp_summary(node, network_instance)` | gNMI GET BGP state and render as SROS-style CLI table |
-
-Command-to-path mappings live in `sros_commands.yaml`. SROS router names map to SR Linux network-instances (e.g., `Base` → `default`, `management` → `mgmt`). The agent returns tool output verbatim without paraphrasing.
-
-### gNMI client pattern
-
-Each tool call creates a **new** `gNMIclient` per operation because `pygnmi` opens and closes the gRPC channel inside `with gc:` blocks, consuming the client object. stdout is suppressed during gNMI calls via `_suppress_output()` to prevent verbose pygnmi output from polluting the agent's response.
-
-### Node registry
-
-Both agents dynamically discover nodes by parsing `containerlab/nokia-evpn.clab.yml` at startup — no hardcoded node list.
-
-- `evpn_agent` discovers only `nokia_srlinux` **leaf** nodes and builds RD suffixes as `leaf_num + 10` (e.g., leaf1 → `"11"`, leaf4 → `"14"`):
-  ```python
-  NODES = {
-      "clab-evpn-leaf1": "11",
-      "clab-evpn-leaf2": "12",
-      "clab-evpn-leaf3": "13",
-      "clab-evpn-leaf4": "14",
-  }
-  ```
-  Route Distinguishers are built as `{evi}:{rd_suffix}`. Route Targets use `target:65000:{evi}`.
-
-- `cli_agent` discovers all `nokia_srlinux` nodes (leaves + spines) and maps FQDN to short name (e.g., `clab-evpn-leaf1` → `leaf1`).
-
-### Containerlab topology
-
-- Underlay: eBGP between all nodes
-- Overlay: EVPN iBGP via spine route-reflectors (already configured in startup configs)
-- Uplinks on leaves: `ethernet-1/51` (spine1), `ethernet-1/52` (spine2) — the agent avoids these
-- Access ports: `ethernet-1/1` through `ethernet-1/4` on each leaf
-- gNMI port: 57400 on all SR Linux nodes
-- SROS DCGWs: `clab-evpn-dcgw1`, `clab-evpn-dcgw2` (gNMI via `insecure=True`)
-
-## Ollama Local Model
-
-To run either agent against a local Ollama model:
-
-```bash
-cd ollama
-docker compose up -d     # pulls and serves qwen2.5:7b on port 11434
-```
-
-Then update the model in the relevant `agent.py`:
-```python
-model=LiteLlm(model="ollama/qwen2.5:7b")
-```
+- **Skills** (`/claude/skills/`) are self-contained Python scripts invoked by Claude Code. Each skill has a `SKILL.md` describing the workflow and a `scripts/` directory with the implementation.
+- **gNMI transport** uses `pygnmi` on port 57400 with TLS. Credentials default to `admin`/`NokiaSrl1!` for SR Linux and `admin`/`NokiaSros1!` for SROS.
+- **Node discovery** is dynamic — both scripts parse `containerlab/nokia-evpn.clab.yml` to build the node registry at runtime. Leaf FQDNs follow the pattern `clab-evpn-leaf{N}`.
+- **EVPN provisioning** pushes three config objects per node in order: bridged subinterface → VXLAN tunnel interface → network-instance (with BGP-EVPN/BGP-VPN). Deletion removes them in reverse dependency order. Any failure triggers automatic rollback.
+- **CLI translation** renders raw gNMI JSON into formatted CLI output. The `execute-command` subcommand returns JSON with `fields_hint` and `target_format` keys; Claude formats the final output using the example files.
