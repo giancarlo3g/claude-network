@@ -45,11 +45,14 @@ Credentials are read from environment variables (defaults shown):
 
 ## Supported Commands
 
-| Command | Query node OS | Output format |
-|---|---|---|
-| `show router bgp summary` | SR Linux | SROS |
-| `show network-instance <ni> protocols bgp neighbor *` | SR Linux | SR Linux |
-| `show router bgp neighbor *` | SROS | SR Linux |
+`show router bgp summary` is SROS CLI style. `show network-instance <ni> protocols bgp neighbor *` is SR Linux CLI style. The skill translates between them:
+
+| User requests | On node type | YANG paths used | Rendered as |
+|---|---|---|---|
+| `show router bgp summary` | SR Linux | SR Linux YANG | SROS CLI output |
+| `show network-instance <ni> protocols bgp neighbor *` | SROS | SROS YANG | SR Linux CLI output |
+
+The `--command` argument to `execute-command` must exactly match one of the command strings in `scripts/commands.yaml`. Pass the command the user requested — do **not** translate it to the native command of the target OS before passing it.
 
 ## Router / Network-Instance Name Mapping
 
