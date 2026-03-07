@@ -21,8 +21,15 @@ commands:
       default: Base
       mgmt: management
     paths:
-      - path: "/state/router[router-name={network_instance}]/bgp/statistics"
-        fields: [peers, operation-state]
-      - path: "/state/router[router-name={network_instance}]/bgp/neighbor[ip-address=*]/statistics"
-        fields: [session-state, peer-identifier]
+      - path: "/state/router[router-name={network_instance}]/bgp/neighbor[ip-address=*]"
+        fields: [nokia-state:ip-address, nokia-state:statistics/session-state,
+                 nokia-state:statistics/peer-as, nokia-state:statistics/peer-group,
+                 nokia-state:statistics/last-established-time,
+                 nokia-state:statistics/family-prefix/evpn/received,
+                 nokia-state:statistics/family-prefix/evpn/active,
+                 nokia-state:statistics/family-prefix/evpn/sent,
+                 nokia-state:statistics/family-prefix/ipv4/received,
+                 nokia-state:statistics/family-prefix/ipv4/active,
+                 nokia-state:statistics/family-prefix/ipv4/sent]
+        notes: "Data is returned as a list, one dict per neighbor. Use nokia-state: prefix on all keys."
     example_file: srl_bgp_neighbor.txt
