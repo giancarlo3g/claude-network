@@ -6,12 +6,12 @@ commands:
       management: mgmt
     paths:
       - path: "/network-instance[name={network_instance}]/protocols/bgp"
-        fields: [router-id, autonomous-system, admin-state, oper-state]
+        fields: [router-id, autonomous-system, admin-state, oper-state, statistics]
       - path: "/network-instance[name={network_instance}]/protocols/bgp/neighbor[peer-address=*]"
-        fields: [peer-address, peer-as, session-state, last-established,
-                 messages/sent/total-messages, messages/received/total-messages]
+        fields: [peer-address, peer-as, peer-group, session-state, last-established,
+                 sent-messages/total-messages, received-messages/total-messages, afi-safi]
       - path: "/network-instance[name={network_instance}]/protocols/bgp/neighbor[peer-address=*]/afi-safi[afi-safi-name=*]"
-        fields: [afi-safi-name, state/active-routes, state/received-routes, state/sent-routes]
+        fields: [afi-safi-name, active-routes, received-routes, sent-routes]
         notes: "Sum active-routes across all AFI-SAFIs for Rcv/Act/Sent column"
     output_format: sros_bgp_summary
     example_file: sros_bgp_summary.txt

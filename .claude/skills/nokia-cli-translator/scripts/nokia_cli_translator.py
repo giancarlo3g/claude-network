@@ -165,6 +165,78 @@ def _format_updown(last_established) -> str:
         return "N/A"
 
 
+def _get_nested(data: Any, field_path: str) -> Any:
+    """Traverse a nested dict using a slash-separated field path."""
+    val = data
+    for part in field_path.split("/"):
+        if isinstance(val, dict):
+            val = val.get(part)
+        else:
+            return None
+    return val
+
+
+def _set_nested(d: dict, field_path: str, value: Any) -> None:
+    """Write a value into a nested dict using a slash-separated field path."""
+    parts = field_path.split("/")
+    for part in parts[:-1]:
+        d = d.setdefault(part, {})
+    d[parts[-1]] = value
+
+
+def _extract_fields(data: Any, fields: list[str]) -> Any:
+    """
+    Return a new dict/list containing only the specified fields.
+
+    - If data is a list: apply recursively to each element.
+    - If data is a dict: extract each slash-separated field path.
+      When a field value is itself a list or dict it is kept as-is
+      (no further deep filtering at this stage).
+    """
+    if isinstance(data, list):
+        return [_extract_fields(item, fields) for item in data]
+    if not isinstance(data, dict):
+        return data
+    result: dict = {}
+    for field_path in fields:
+        val = _get_nested(data, field_path)
+        if val is not None:
+            _set_nested(result, field_path, val)
+    return result
+
+
+def _apply_field_filter(raw_data: Any, fields: list[str]) -> Any:
+    """
+    Apply _extract_fields to raw gNMI data, handling three patterns:
+
+    1. Direct list (SROS pattern): [{"nokia-state:ip-address": ...}, ...]
+    2. Wrapped list (SR Linux pattern): {"neighbor": [...]}  or {"afi-safi": [...]}
+       — detected when the dict has exactly one key whose value is a list of dicts.
+    3. Plain dict (BGP global stats): {"router-id": ..., "statistics": {...}, ...}
+    """
+    if not fields:
+        return raw_data
+
+    # Pattern 1: direct list
+    if isinstance(raw_data, list):
+        return _extract_fields(raw_data, fields)
+
+    if isinstance(raw_data, dict):
+        # Pattern 2: single wrapper key whose value is a list of dicts
+        list_keys = [
+            k for k, v in raw_data.items()
+            if isinstance(v, list) and v and isinstance(v[0], dict)
+        ]
+        if len(list_keys) == 1:
+            wrapper_key = list_keys[0]
+            return {wrapper_key: _extract_fields(raw_data[wrapper_key], fields)}
+
+        # Pattern 3: plain dict
+        return _extract_fields(raw_data, fields)
+
+    return raw_data
+
+
 def _apply_format_updown(data: Any) -> Any:
     if isinstance(data, dict):
         return {
@@ -266,7 +338,15 @@ def cmd_execute_command(command: str, node: str, network_instance: str = "defaul
             "Check that the node is reachable and the network-instance exists."
         )
 
-    processed = {path: _apply_format_updown(data) for path, data in fetched.items()}
+    processed = {}
+    for path_def, raw_path in zip(path_defs, resolved_paths):
+        data = fetched.get(raw_path)
+        if data is None:
+            processed[raw_path] = None
+            continue
+        formatted = _apply_format_updown(data)
+        fields = path_def.get("fields", [])
+        processed[raw_path] = _apply_field_filter(formatted, fields)
 
     return json.dumps({
         "node": resolved,
