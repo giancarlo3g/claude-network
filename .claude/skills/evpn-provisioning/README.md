@@ -21,12 +21,51 @@ Just describe what you want in natural language. Examples:
 - "Remove the MAC-VRF named svc-100"
 - "Check if VLAN 100 is configured on leaf2"
 
+## Architecture
+
+The skill is backed by an MCP server (`scripts/evpn_mcp_server.py`) registered in `.mcp.json`. Claude Code calls the MCP tools directly — no bash commands are needed. The MCP server is a thin wrapper; all business logic lives in `scripts/evpn_tool.py`.
+
+```
+Claude Code
+    └─▶ MCP server (evpn_mcp_server.py, stdio)
+            └─▶ evpn_tool.py  (gNMI logic)
+                    └─▶ SR Linux leaf nodes (port 57400)
+```
+
+## MCP tools
+
+| Tool | Purpose |
+|---|---|
+| `evpn_list_nodes` | List all SR Linux leaf nodes and their RD suffixes |
+| `evpn_list_interfaces(nodes?)` | Show interfaces and in-use VLAN IDs on target leaves |
+| `evpn_validate(service_name, vni, evi, interface_name, vlan_id, nodes?)` | Validate parameters without making changes |
+| `evpn_provision(service_name, vni, evi, interface_name, vlan_id, nodes?)` | Create MAC-VRF service |
+| `evpn_status(service_name, nodes?)` | Read current MAC-VRF config via gNMI |
+| `evpn_delete(service_name, vni, interface_name, vlan_id, nodes?)` | Remove MAC-VRF service |
+
+`nodes` is an optional list of FQDNs, e.g. `["clab-evpn-leaf1", "clab-evpn-leaf3"]`. Omit to target all leaves.
+
+## MCP server registration
+
+The server is registered in `.mcp.json` at the repository root:
+
+```json
+{
+  "mcpServers": {
+    "evpn-provisioning": {
+      "command": "uv",
+      "args": ["run", "python", ".claude/skills/evpn-provisioning/scripts/evpn_mcp_server.py"],
+      "cwd": "/home/giancarlo3g/claude-srl"
+    }
+  }
+}
+```
+
 ## CLI tool (direct use)
 
-The skill drives `scripts/evpn_tool.py`. Run from the repository root:
+`scripts/evpn_tool.py` can also be used directly from the command line. Run from the repository root:
 
 ```bash
-cd /home/giancarlo3g/claude-srl
 uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py <subcommand> [options]
 ```
 
@@ -82,12 +121,12 @@ uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py delete \
 | `evi` | EVPN Instance number (use the same value as VNI if unspecified) |
 | `interface` | Access interface on the leaf (e.g. `ethernet-1/1`). Uplinks `ethernet-1/51` and `ethernet-1/52` are forbidden. |
 | `vlan-id` | VLAN ID for the bridged subinterface |
-| `nodes` | Comma-separated list of leaf hostnames. Omit for all leaves. |
+| `nodes` | Comma-separated list of leaf hostnames (CLI) or list of FQDNs (MCP). Omit for all leaves. |
 
 ## Topology context
 
 - Nodes: `clab-evpn-leaf1` through `clab-evpn-leaf4`
-- Access ports: `ethernet-1/1` through `ethernet-1/4` on each leaf
+- Access ports: `ethernet-1/1` through `ethernet-1/58` (excluding uplinks)
 - Uplinks (forbidden): `ethernet-1/51` (spine1), `ethernet-1/52` (spine2)
 - gNMI port: `57400`
 - Node list is auto-discovered from `containerlab/nokia-evpn.clab.yml`

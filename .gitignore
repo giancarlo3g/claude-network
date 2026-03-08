@@ -3,3 +3,4 @@ containerlab/clab-evpn/
 **/__pycache__/
 **/.adk/
 **/.env
+.env
