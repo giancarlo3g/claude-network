@@ -19,10 +19,22 @@ by fetching live gNMI state from the target node.
 - **SR Linux node** → renders output in **SROS CLI style**
 - **SROS node** → renders output in **SR Linux CLI style**
 
-## CLI Tool
+## MCP Tools (preferred)
 
-All operations go through `scripts/nokia_cli_translator.py` in this skill's base directory.
-Run it from the **repository root** (so it can find `containerlab/nokia-evpn.clab.yml`):
+When the `nokia-cli-translator` MCP server is connected, use these tools directly instead of the CLI:
+
+| Tool | Purpose |
+|---|---|
+| `nokia_list_nodes` | List all nodes in the topology with their OS type |
+| `nokia_execute_command(command, node, network_instance)` | Fetch raw gNMI JSON for a CLI command |
+
+`node` accepts short names (`leaf1`, `dcgw1`) or FQDNs.
+`network_instance` defaults to `"default"` (SROS equivalent: `Base`).
+
+## CLI Tool (fallback)
+
+If the MCP server is not available, use `scripts/nokia_cli_translator.py` directly.
+Run from the **repository root** (so it can find `containerlab/nokia-evpn.clab.yml`):
 
 ```bash
 cd /home/giancarlo3g/claude-srl
