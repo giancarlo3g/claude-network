@@ -35,18 +35,41 @@ ssh admin@clab-evpn-dcgw1        # SROS DCGWs
 docker exec -it clab-evpn-client1 bash  # Linux clients (no SSH)
 ```
 
+## MCP Servers
+
+Both skills expose MCP servers registered in `.mcp.json` at the repository root. Claude Code connects to them automatically — no bash commands needed for skill operations.
+
+```json
+{
+  "mcpServers": {
+    "evpn-provisioning": {
+      "command": "uv",
+      "args": ["run", "python", ".claude/skills/evpn-provisioning/scripts/evpn_mcp_server.py"],
+      "cwd": "/home/giancarlo3g/claude-srl"
+    },
+    "nokia-cli-translator": {
+      "command": "uv",
+      "args": ["run", "python", ".claude/skills/nokia-cli-translator/scripts/nokia_cli_mcp_server.py"],
+      "cwd": "/home/giancarlo3g/claude-srl"
+    }
+  }
+}
+```
+
 ## Claude Code Skills
 
-Skills live in `.claude/skills/` and are invoked by Claude Code based on user intent. Both scripts must be run from the **repository root**.
+Skills live in `.claude/skills/` and are invoked by Claude Code based on user intent. Each skill exposes an MCP server (primary) and a CLI script (fallback). CLI scripts must be run from the **repository root**.
 
 ### evpn-provisioning
 
 Manages EVPN MAC-VRF services on SR Linux leaf nodes via gNMI.
 
+**MCP tools (primary):** `evpn_list_nodes`, `evpn_list_interfaces`, `evpn_validate`, `evpn_provision`, `evpn_status`, `evpn_delete`
+
+**CLI fallback:**
 ```bash
 uv run python .claude/skills/evpn-provisioning/scripts/evpn_tool.py <subcommand>
 ```
-
 Subcommands: `list-nodes`, `list-interfaces`, `validate`, `provision`, `status`, `delete`
 
 See `.claude/skills/evpn-provisioning/SKILL.md` for full workflow and parameter rules.
@@ -55,10 +78,12 @@ See `.claude/skills/evpn-provisioning/SKILL.md` for full workflow and parameter 
 
 Fetches live gNMI state and renders output in the opposite platform's CLI format (SR Linux ↔ SROS).
 
+**MCP tools (primary):** `nokia_list_nodes`, `nokia_execute_command`
+
+**CLI fallback:**
 ```bash
 uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand>
 ```
-
 Subcommands: `list-nodes`, `execute-command --command CMD --node NODE [--network-instance NI]`
 
 Command-to-gNMI-path mappings: `.claude/skills/nokia-cli-translator/scripts/commands.yaml`
@@ -68,7 +93,8 @@ See `.claude/skills/nokia-cli-translator/SKILL.md` for full workflow.
 
 ## Architecture
 
-- **Skills** (`/claude/skills/`) are self-contained Python scripts invoked by Claude Code. Each skill has a `SKILL.md` describing the workflow and a `scripts/` directory with the implementation.
+- **Skills** (`.claude/skills/`) are self-contained Python scripts invoked by Claude Code. Each skill has a `SKILL.md` describing the workflow, a `scripts/` directory with the implementation, and an MCP server that exposes skill operations as tools.
+- **MCP servers** are thin wrappers around the CLI scripts — all business logic lives in the CLI scripts. Registered in `.mcp.json`.
 - **gNMI transport** uses `pygnmi` on port 57400 with TLS. Credentials default to `admin`/`NokiaSrl1!` for SR Linux and `admin`/`NokiaSros1!` for SROS.
 - **Node discovery** is dynamic — both scripts parse `containerlab/nokia-evpn.clab.yml` to build the node registry at runtime. Leaf FQDNs follow the pattern `clab-evpn-leaf{N}`.
 - **EVPN provisioning** pushes three config objects per node in order: bridged subinterface → VXLAN tunnel interface → network-instance (with BGP-EVPN/BGP-VPN). Deletion removes them in reverse dependency order. Any failure triggers automatic rollback.
