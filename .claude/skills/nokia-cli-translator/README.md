@@ -23,7 +23,7 @@ Just describe what you want in natural language. Examples:
 Run from the repository root:
 
 ```bash
-cd /home/giancarlo3g/claude-srl
+cd /home/giancarlo3g/claude-network
 uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand> [options]
 ```
 

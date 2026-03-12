@@ -74,12 +74,12 @@ Skills are registered as MCP servers in `.mcp.json`. Claude Code connects to the
     "evpn-provisioning": {
       "command": "uv",
       "args": ["run", "python", ".claude/skills/evpn-provisioning/scripts/evpn_mcp_server.py"],
-      "cwd": "/path/to/claude-srl"
+      "cwd": "/path/to/claude-network"
     },
     "nokia-cli-translator": {
       "command": "uv",
       "args": ["run", "python", ".claude/skills/nokia-cli-translator/scripts/nokia_cli_mcp_server.py"],
-      "cwd": "/path/to/claude-srl"
+      "cwd": "/path/to/claude-network"
     }
   }
 }

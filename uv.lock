@@ -95,7 +95,7 @@ wheels = [
 ]
 
 [[package]]
-name = "claude-srl-skills"
+name = "claude-network"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

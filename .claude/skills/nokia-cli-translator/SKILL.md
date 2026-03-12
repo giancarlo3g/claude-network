@@ -37,7 +37,7 @@ If the MCP server is not available, use `scripts/nokia_cli_translator.py` direct
 Run from the **repository root** (so it can find `containerlab/nokia-evpn.clab.yml`):
 
 ```bash
-cd /home/giancarlo3g/claude-srl
+cd /home/giancarlo3g/claude-network
 uv run python .claude/skills/nokia-cli-translator/scripts/nokia_cli_translator.py <subcommand> [options]
 ```
 

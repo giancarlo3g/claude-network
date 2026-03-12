@@ -55,7 +55,7 @@ The server is registered in `.mcp.json` at the repository root:
     "evpn-provisioning": {
       "command": "uv",
       "args": ["run", "python", ".claude/skills/evpn-provisioning/scripts/evpn_mcp_server.py"],
-      "cwd": "/home/giancarlo3g/claude-srl"
+      "cwd": "/home/giancarlo3g/claude-network"
     }
   }
 }

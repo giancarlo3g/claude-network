@@ -42,7 +42,7 @@ def _find_topology_file() -> Path:
             return candidate
     raise FileNotFoundError(
         "Could not find containerlab/nokia-evpn.clab.yml. "
-        "Run this script from within the claude-srl repository."
+        "Run this script from within the claude-network repository."
     )
 
 

@@ -9,7 +9,7 @@ Registration in .mcp.json:
       "nokia-cli-translator": {
         "command": "uv",
         "args": ["run", "python", ".claude/skills/nokia-cli-translator/scripts/nokia_cli_mcp_server.py"],
-        "cwd": "/home/giancarlo3g/claude-srl"
+        "cwd": "/home/giancarlo3g/claude-network"
       }
     }
   }
